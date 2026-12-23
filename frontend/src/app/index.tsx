@@ -6,6 +6,7 @@ import {
 import { Stack, router } from "expo-router";
 import api from '../services/api';
 import CoastalMap from '../components/CoastalMap';
+import ResearchArchive from '../components/ResearchArchive';
 
 type Productivity = 'Low' | 'Medium' | 'High';
 type Cell = {
@@ -54,6 +55,7 @@ function Panel({ children, style }: { children: React.ReactNode; style?: any }) 
   return <View style={[styles.panel, style]}>{children}</View>;
 }
 export default function HomeScreen() {
+  const [archive, setArchive] = useState(false);
   const { width } = useWindowDimensions();
   const wide = width >= 960;
   const [backend, setBackend] = useState('Checking connection');
@@ -133,6 +135,7 @@ export default function HomeScreen() {
     setDateError('');
   }
 
+  if (archive) return <ResearchArchive onBack={() => setArchive(false)} />;
   return (
     <ScrollView style={styles.screen} contentContainerStyle={{ paddingBottom: 36 }}>
       <Stack.Screen options={{ headerShown: false }} />
@@ -145,6 +148,10 @@ export default function HomeScreen() {
       </View>
 
       <View style={styles.body}>
+        <TouchableOpacity accessibilityRole="button" onPress={() => setArchive(true)}
+          style={{ backgroundColor: colors.teal, padding: 16, borderRadius: 12 }}>
+          <Text style={{ color: 'white', fontWeight: '700' }}>Open three-day forecast archive and SHAP explanations →</Text>
+        </TouchableOpacity>
         <View style={styles.intro}>
           <Text style={styles.kickerLight}>COASTAL PRODUCTIVITY EXPLORER</Text>
           <Text style={styles.heroTitle}>Where is marine productivity potential higher?</Text>
@@ -298,7 +305,7 @@ export default function HomeScreen() {
         
 
         
-        <Text style={styles.footer}>FishGuard AI · Component 2 · Historical prototype for PP1 · SHAP, operational future forecasting and 3D mapping are future work</Text>
+        <Text style={styles.footer}>FishGuard AI · Component 2 · PP1 historical test results</Text>
       </View>
     </ScrollView>
   );

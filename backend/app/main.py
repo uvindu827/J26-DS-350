@@ -2,6 +2,7 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from app.api.routes.forecast import router as forecast_router
+from app.api.routes.research import router as research_router
 
 app = FastAPI(
     title="Marine Productivity Intelligence API",
@@ -41,3 +42,4 @@ def health():
 
 
 app.include_router(forecast_router)
+app.include_router(research_router)

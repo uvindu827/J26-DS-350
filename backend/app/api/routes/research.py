@@ -1,0 +1,88 @@
+"""Read-only views of the verified research archive."""
+import sqlite3
+from collections import Counter
+from contextlib import closing
+from datetime import date
+from pathlib import Path
+from typing import Literal
+
+from fastapi import APIRouter, HTTPException, Query
+
+router = APIRouter(prefix="/api/research", tags=["Research archive"])
+
+
+@router.get("/notifications")
+def notifications(limit: int = Query(default=20, ge=1, le=100)):
+    from app.services.notifications import history
+    return history(limit)
+
+
+DB = Path(__file__).resolve().parents[3] / "data" / "marine_research.db"
+Mode = Literal["historical_conditional_simulation", "prospective_operational"]
+OP = "prospective_operational"
+FIELDS = """forecast_mode, issue_date, target_date, location_id, forecast_horizon,
+latitude, longitude, predicted_chl, chl_unit, productivity_category,
+actual_chl_reference, reference_source, lower_chl, upper_chl, uncertainty_status,
+forecast_run_id, model_sha256, effective_lead_days, possible_categories"""
+WHERE = " FROM forecasts WHERE forecast_mode=? AND issue_date=? AND forecast_horizon=?"
+KEY = "forecast_mode,issue_date,target_date,location_id,forecast_horizon"
+
+
+def rows(sql, args=()):
+    if not DB.is_file():
+        raise HTTPException(503, "Research archive unavailable. Run import_research.py.")
+    with closing(sqlite3.connect(DB.as_uri() + "?mode=ro", uri=True)) as db:
+        db.row_factory = sqlite3.Row
+        result = [dict(row) for row in db.execute(sql, args)]
+    if not result:
+        raise HTTPException(404, "No matching archived forecast")
+    return result
+
+
+@router.get("/locations")
+def locations():
+    return rows("SELECT * FROM locations ORDER BY location_id")
+
+
+@router.get("/forecasts/issues")
+def issues(mode: Mode):
+    return [r["issue_date"] for r in rows(
+        "SELECT DISTINCT issue_date FROM forecasts WHERE forecast_mode=? ORDER BY issue_date DESC",
+        (mode,))]
+
+
+@router.get("/visualization/3d")
+@router.get("/forecasts/frame")
+def frame(mode: Mode, issue_date: date, horizon: int = Query(ge=1, le=3)):
+    """Return observed grid coordinates and forecast values, without interpolation."""
+    return rows("SELECT " + FIELDS + WHERE + " ORDER BY location_id",
+                (mode, str(issue_date), horizon))
+
+
+@router.get("/productivity")
+def productivity(mode: Mode, issue_date: date, horizon: int = Query(ge=1, le=3)):
+    counts = Counter(r["productivity_category"] for r in frame(mode, issue_date, horizon))
+    return {name: counts[name] for name in ("Low", "Medium", "High")}
+
+
+@router.get("/forecasts/latest")
+def latest():
+    """Latest archived operational issue, never a live prediction."""
+    issue = issues(OP)[0]
+    return {"issue_date": issue, "archived": True, "forecasts": rows(
+        "SELECT " + FIELDS + " FROM forecasts WHERE forecast_mode=? AND issue_date=? "
+        "ORDER BY forecast_horizon, location_id", (OP, issue))}
+
+
+@router.get("/explainability")
+def explanation(mode: Mode, issue_date: date, target_date: date, location_id: str,
+                horizon: int = Query(ge=1, le=3)):
+    args = (mode, str(issue_date), str(target_date), location_id, horizon)
+    match = " WHERE forecast_mode=? AND issue_date=? AND target_date=? AND location_id=? AND forecast_horizon=?"
+    result = rows("SELECT " + FIELDS + """, base_value_log1p, Biological_shap_log1p,
+        Physical_shap_log1p, Nutrient_shap_log1p, Temporal_shap_log1p, Spatial_shap_log1p,
+        simple_explanation, scientific_explanation, explanation_provenance, natural_language_status
+        FROM forecasts JOIN explanations USING (""" + KEY + ")" + match, args)[0]
+    shap = rows("SELECT * FROM shap_values" + match, args)[0]
+    result["individual_shap_log1p"] = {k: v for k, v in shap.items() if k not in KEY.split(",")}
+    return result

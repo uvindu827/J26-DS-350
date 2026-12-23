@@ -1,0 +1,5 @@
+-r requirements.txt
+xarray==2025.12.0
+h5netcdf==1.8.3
+h5py==3.16.0
+packaging==26.4
