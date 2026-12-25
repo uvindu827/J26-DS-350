@@ -3,7 +3,7 @@ import argparse
 from app.services import notifications as alerts
 from app.services.scientific_validation import evaluate
 from contextlib import closing
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 import hashlib
 import json
 from pathlib import Path
@@ -162,7 +162,7 @@ def auto_enabled():
 
 
 def notify(issue, snapshot, status, message, details=None):
-    channels = ("windows", "email") if status in ("BLOCKED", "REVIEW") else ()
+    channels = ("windows", "email") if status in ("BLOCKED", "REVIEW", "VALIDATION_FAILED") else ()
     try:
         event = alerts.record(issue, snapshot, status, message, details, channels)
         if channels:
@@ -189,6 +189,25 @@ def process(db, issue, folder, manual=False):
     publish(db, issue, folder, automatic=not manual)
     notify(issue, folder.name, "PUBLISHED", "102 forecasts published after " +
            ("manual review." if manual else "automated screening."), decision)
+
+
+def validate_previous(db, issue, folder):
+    """Keep retrospective comparisons out of today's inputs and approval decision."""
+    try:
+        from prospective import update, summary
+        cutoff = issue - timedelta(days=1)
+        added = update(db, folder, cutoff)
+        results = summary(db, cutoff)
+        save(folder / "validation.json", results)
+        notify(issue, folder.name, "VALIDATED", f"Indexed {added} new CHL reference values.", results)
+    except Exception as exc:
+        notify(issue, folder.name, "VALIDATION_FAILED",
+               "Prior forecast comparison failed. Inspect validation_failed.json. Today's publication is separate.")
+        print("Validation failed:", exc)
+        try:
+            save(folder / "validation_failed.json", dict(at=utc(), error=type(exc).__name__, message=str(exc)))
+        except OSError:
+            pass
 
 
 def main():
@@ -248,6 +267,7 @@ def run(issue, action):
             require(today() == issue, "Expired retrieval")
             save(folder / "review.json", review)
             process(db, issue, folder)
+            validate_previous(db, issue, folder)
         except Exception as exc:
             save(folder / "failed.json", dict(at=utc(), failure=type(exc).__name__, message=str(exc)))
             raise

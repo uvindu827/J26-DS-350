@@ -128,3 +128,27 @@ Register `.\schedule_notifications.ps1` once per machine for 15-minute retries.
 Both scheduled jobs require a signed-in Windows user. A sleeping or powered-off
 machine cannot alert until it resumes. Retry only handles notifications, not failed
 retrievals. Inspect and resolve retrieval errors before rerunning the fetch command.
+
+### Check a published issue and compare prospective forecasts
+
+From `backend`, run `.\.venv\Scripts\python.exe check_forecast.py` for the latest saved
+issue, or append a date such as `2026-12-24` to verify that exact issue. The command
+checks the 102 five-key joins, coordinates, horizons, intervals, classes, explanation
+text and individual/grouped SHAP reconstruction. It reads SQLite directly.
+
+Run `.\.venv\Scripts\python.exe prospective.py --through 2026-12-22` for the cumulative
+report by product, version and horizon. Omit the date option to use yesterday in
+Sri Lanka. Add `--export data/matches.csv` to write a new, non-overwriting CSV.
+The API provides `GET /api/research/validation?through=2026-12-22`.
+
+After a successful daily fetch and screening, the backend indexes available CHL
+references for earlier target dates, even if this issue is held for review. It saves
+`validation.json` alongside the retrieval and records the run in the notification
+history. A comparison failure is separate from forecast publication. Use
+`prospective.py --update` to rescan local daily snapshots after a failed comparison.
+The first indexed valid value for a product/version/date/location is retained.
+The `prospective_matches` view joins these references to all qualifying original
+forecasts. Use this view for current matches rather than original issue-time status.
+No extrapolation or predicted gap values are used as references. NRT and MY are
+satellite-derived products, not independent field observations. Repeated horizons
+share targets. Metrics are descriptive and each pair has equal weight.

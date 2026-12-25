@@ -20,6 +20,22 @@ def notifications(limit: int = Query(default=20, ge=1, le=100)):
 DB = Path(__file__).resolve().parents[3] / "data" / "marine_research.db"
 Mode = Literal["historical_conditional_simulation", "prospective_operational"]
 OP = "prospective_operational"
+
+
+@router.get("/validation")
+def validation(through: date | None = None):
+    from datetime import datetime, timedelta
+    from zoneinfo import ZoneInfo
+    from prospective import summary
+    cutoff = through or datetime.now(ZoneInfo("Asia/Colombo")).date() - timedelta(days=1)
+    if not DB.is_file():
+        raise HTTPException(503, "Archive unavailable")
+    with closing(sqlite3.connect(DB.as_uri() + "?mode=ro", uri=True)) as db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='prospective_matches'").fetchone():
+            raise HTTPException(503, "No validation run yet")
+        return summary(db, cutoff)
+
+
 FIELDS = """forecast_mode, issue_date, target_date, location_id, forecast_horizon,
 latitude, longitude, predicted_chl, chl_unit, productivity_category,
 actual_chl_reference, reference_source, lower_chl, upper_chl, uncertainty_status,
@@ -55,8 +71,55 @@ def issues(mode: Mode):
 @router.get("/forecasts/frame")
 def frame(mode: Mode, issue_date: date, horizon: int = Query(ge=1, le=3)):
     """Return observed grid coordinates and forecast values, without interpolation."""
-    return rows("SELECT " + FIELDS + WHERE + " ORDER BY location_id",
-                (mode, str(issue_date), horizon))
+    points = rows("SELECT " + FIELDS + WHERE + " ORDER BY location_id",
+                  (mode, str(issue_date), horizon))
+    if mode == OP:
+        attach_references(points, str(issue_date), horizon)
+    return points
+
+
+def attach_references(points, issue=None, horizon=None):
+    by_key = {(p["issue_date"], p["forecast_horizon"], p["location_id"], p["target_date"]): p
+              for p in points}
+    with closing(sqlite3.connect(DB.as_uri() + "?mode=ro", uri=True)) as db:
+        db.row_factory = sqlite3.Row
+        available = db.execute("SELECT 1 FROM sqlite_master WHERE type='view' AND name='prospective_matches'").fetchone()
+        for point in points:
+            point["references"] = [] if available else None
+        if available:
+            sql = """SELECT issue_date,forecast_horizon,location_id,target_date,product,version,
+                     reference_chl,reference_category,signed_error FROM prospective_matches"""
+            if issue:
+                sql += " WHERE issue_date=? AND forecast_horizon=?"
+            for row in db.execute(sql + " ORDER BY product,version", (issue, horizon) if issue else ()):
+                point = by_key.get(row[:4])
+                if point is not None:
+                    point["references"].append(dict(zip(row.keys()[2:], row[2:])))
+
+
+@router.get("/forecasts/timeline")
+def timeline(mode: Mode):
+    """One complete grid per target date, using the latest available issuance."""
+    points = rows("""WITH ranked AS (
+        SELECT issue_date, forecast_horizon, target_date,
+               row_number() OVER (PARTITION BY target_date ORDER BY issue_date DESC, forecast_horizon) AS priority
+        FROM forecasts WHERE forecast_mode=?
+        GROUP BY target_date, issue_date, forecast_horizon
+        HAVING count(*)=34 AND count(DISTINCT location_id)=34
+    )
+    SELECT issue_date, forecast_horizon, target_date, location_id, latitude, longitude,
+           predicted_chl, productivity_category, lower_chl, upper_chl, actual_chl_reference
+    FROM forecasts JOIN ranked USING(issue_date, forecast_horizon, target_date)
+    WHERE forecast_mode=? AND priority=1 ORDER BY target_date,location_id""", (mode, mode))
+    if mode == OP:
+        attach_references(points)
+    frames = {}
+    for p in points:
+        issue, day = p.pop("issue_date"), p.pop("forecast_horizon")
+        entry = frames.setdefault(p["target_date"], dict(target=p["target_date"],
+                                  issue=issue, day=day, points=[]))
+        entry["points"].append(p)
+    return list(frames.values())
 
 
 @router.get("/productivity")

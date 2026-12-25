@@ -15,6 +15,45 @@ source = DB.parent / "research"
 
 
 class ArchiveTests(unittest.TestCase):
+    def test_timeline(self):
+        import sqlite3
+        from contextlib import closing
+        for mode in (OP, "historical_conditional_simulation"):
+            with closing(sqlite3.connect(DB.as_uri()+"?mode=ro", uri=True)) as db:
+                expected = db.execute("""SELECT target_date,max(issue_date) FROM forecasts
+                    WHERE forecast_mode=? GROUP BY target_date ORDER BY target_date""", (mode,)).fetchall()
+            frames = client.get(base+"forecasts/timeline", params={"mode": mode}).json()
+            self.assertEqual([(f["target"], f["issue"]) for f in frames], expected)
+            for f in frames:
+                self.assertEqual(len({p["location_id"] for p in f["points"]}), 34)
+                self.assertEqual({p["target_date"] for p in f["points"]}, {f["target"]})
+            for f in [frames[0], *frames[-3:]]:
+                archived = client.get(base+"forecasts/frame", params=dict(
+                    mode=mode, issue_date=f["issue"], horizon=f["day"])).json()
+                for p, original in zip(f["points"], archived, strict=True):
+                    self.assertEqual(p, {key: original[key] for key in p})
+
+    def test_matched_frames(self):
+        import sqlite3
+        from contextlib import closing
+        with closing(sqlite3.connect(DB.as_uri()+"?mode=ro", uri=True)) as db:
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE name='prospective_matches'").fetchone():
+                self.skipTest("Validation has not run")
+            expected = db.execute("""SELECT issue_date,forecast_horizon,location_id,target_date,
+                product,version,reference_chl FROM prospective_matches""").fetchall()
+        actual = []
+        for issue in client.get(base+"forecasts/issues", params={"mode": OP}).json():
+            for day in (1, 2, 3):
+                points = client.get(base+"visualization/3d", params=dict(
+                    mode=OP, issue_date=issue, horizon=day)).json()
+                self.assertEqual(len(points), 34)
+                for p in points:
+                    for r in p["references"]:
+                        self.assertAlmostEqual(r["signed_error"], p["predicted_chl"]-r["reference_chl"])
+                        actual.append((issue, day, p["location_id"], p["target_date"],
+                                       r["product"], r["version"], r["reference_chl"]))
+        self.assertCountEqual(actual, expected)
+
     def test_archive(self):
         self.assertEqual(len(client.get(base + "locations").json()), 34)
         latest = client.get(base + "forecasts/latest").json()

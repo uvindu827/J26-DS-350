@@ -5,6 +5,7 @@ import React, { useEffect, useRef } from 'react';
 import 'leaflet/dist/leaflet.css';
 
 export type MapCell = {
+  label?: string;
   date: string;
   latitude: number;
   longitude: number;
@@ -60,7 +61,6 @@ export default function CoastalMap({ cells, selectedKey, onSelect }: CoastalMapP
       leafletRef.current = null;
     };
     // Map initializes once; separate effect updates grid cells.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   function renderMarkers() {
@@ -71,7 +71,7 @@ export default function CoastalMap({ cells, selectedKey, onSelect }: CoastalMapP
     for (const c of cellsRef.current) {
       const key = cellKey(c);
       const selected = key === selectedKeyRef.current;
-      L.circleMarker([c.latitude, c.longitude], {
+      const marker = L.circleMarker([c.latitude, c.longitude], {
         radius: selected ? 10 : 6,
         color: selected ? '#102A43' : '#FFFFFF',
         weight: selected ? 3 : 1.5,
@@ -79,15 +79,23 @@ export default function CoastalMap({ cells, selectedKey, onSelect }: CoastalMapP
         fillColor: colors[c.productivity_class],
         fillOpacity: 0.9,
       })
-        .bindTooltip(`CHL ${c.predicted_chl_mg_m3.toFixed(3)} mg/m³ · ${c.productivity_class}`)
+        .bindTooltip(`${c.label ? c.label + ' · ' : ''}CHL ${c.predicted_chl_mg_m3.toFixed(3)} mg/m³ · ${c.productivity_class}`,
+          { permanent: !!c.label && selected, direction: 'top', offset: [0,-10] })
         .on('click', () => selectRef.current(key))
         .addTo(layer);
+      if (selected && c.label) {
+        const map = mapRef.current;
+        const location = marker.getLatLng();
+        if (!map.getBounds().pad(-0.16).contains(location)) {
+          map.panTo(location, { animate: false });
+        }
+        marker.openTooltip();
+      }
     }
   }
 
   useEffect(() => {
     renderMarkers();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cells, selectedKey]);
 
   // HTML node isolated to web implementation; native uses its own fallback.
