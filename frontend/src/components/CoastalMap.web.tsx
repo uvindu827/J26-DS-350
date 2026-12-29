@@ -9,7 +9,7 @@ export type MapCell = {
   date: string;
   latitude: number;
   longitude: number;
-  predicted_chl_mg_m3: number;
+  predicted_chl_mg_m3: number | null;
   actual_chl_mg_m3: number | null;
   productivity_class: 'Low' | 'Medium' | 'High';
 };
@@ -42,7 +42,7 @@ export default function CoastalMap({ cells, selectedKey, onSelect }: CoastalMapP
       if (!alive || !nodeRef.current || mapRef.current) return;
       const L = module.default ?? module;
       leafletRef.current = L;
-      const map = L.map(nodeRef.current, { zoomControl: true, scrollWheelZoom: false })
+      const map = L.map(nodeRef.current, { zoomControl: true, scrollWheelZoom: false, fadeAnimation: false })
         .setView([7.25, 80.45], 8);
       L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
         attribution: '© OpenStreetMap contributors',
@@ -79,7 +79,7 @@ export default function CoastalMap({ cells, selectedKey, onSelect }: CoastalMapP
         fillColor: colors[c.productivity_class],
         fillOpacity: 0.9,
       })
-        .bindTooltip(`${c.label ? c.label + ' · ' : ''}CHL ${c.predicted_chl_mg_m3.toFixed(3)} mg/m³ · ${c.productivity_class}`,
+        .bindTooltip(`${c.label ? c.label + ' · ' : ''}CHL ${(c.predicted_chl_mg_m3 ?? c.actual_chl_mg_m3)?.toFixed(3) ?? '—'} mg/m³ · ${c.productivity_class}`,
           { permanent: !!c.label && selected, direction: 'top', offset: [0,-10] })
         .on('click', () => selectRef.current(key))
         .addTo(layer);
@@ -100,9 +100,14 @@ export default function CoastalMap({ cells, selectedKey, onSelect }: CoastalMapP
 
   // HTML node isolated to web implementation; native uses its own fallback.
   return React.createElement('div', {
+    // Leaflet focuses the map on mouse down. Keep its enclosing scroll view
+    // stationary so the pointer is still over the marker on mouse up.
+    onMouseDownCapture: (event: React.MouseEvent<HTMLDivElement>) => {
+      event.currentTarget.focus({ preventScroll: true });
+    },
     ref: nodeRef,
     style: { width: '100%', height: 490, borderRadius: 14, overflow: 'hidden', zIndex: 0 },
     role: 'application',
-    'aria-label': 'Interactive Sri Lanka OpenStreetMap coastline with selectable chlorophyll prediction cells',
+    'aria-label': 'Interactive Sri Lanka OpenStreetMap coastline with selectable chlorophyll cells',
   } as any);
 }

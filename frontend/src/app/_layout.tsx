@@ -1,3 +1,4 @@
+import { HistoricalProvider } from '../components/HistoricalSelection';
 import { DarkTheme, DefaultTheme, ThemeProvider } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import { useColorScheme } from 'react-native';
@@ -12,7 +13,7 @@ export default function TabLayout() {
   return (
     <ThemeProvider value={colorScheme === 'dark' ? DarkTheme : DefaultTheme}>
       <AnimatedSplashOverlay />
-      <AppTabs />
+      <HistoricalProvider><AppTabs /></HistoricalProvider>
     </ThemeProvider>
   );
 }

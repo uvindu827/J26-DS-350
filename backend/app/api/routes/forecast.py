@@ -18,7 +18,7 @@ def historical_forecast(date: date, latitude: float = Query(ge=-90, le=90), long
     except (FileNotFoundError, ValueError) as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
     if result is None:
-        raise HTTPException(status_code=404, detail="No historical test record for this date and coordinate")
+        raise HTTPException(status_code=404, detail="No historical record for this date and coordinate")
     return result
 
 @router.get("/dates", response_model=AvailableDatesResponse)
@@ -50,9 +50,9 @@ def research_analysis(
     date: date,
     latitude: float = Query(ge=-90, le=90),
     longitude: float = Query(ge=-180, le=180),
-    days: int = Query(default=90, ge=7, le=365),
+    days: int = Query(default=90, ge=1, le=11000),
 ):
-    """Historical CHL time series and standardized environmental relationships."""
+    """Historical CHL time series and environmental relationships."""
     from app.services.forecast_service import get_research_analysis
     try:
         return get_research_analysis(latitude, longitude, str(date), days)

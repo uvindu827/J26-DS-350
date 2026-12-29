@@ -1,11 +1,13 @@
-import { useEffect, useMemo, useState } from 'react';
-import { Platform, Pressable, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { useFocusEffect } from 'expo-router';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AppState, Platform, Pressable, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import api from '../services/api';
 import CoastalMap from './CoastalMap';
 import ShapCharts, { type Contributions } from './ShapCharts';
 import SpatialPlot from './SpatialPlot';
 
 import LocationHistory from './LocationHistory';
+import { Calendar, type ReferenceStatus } from './HistoricalSelection';
 import LocationTable, { landmark, useLocationFilters, type Point } from './LocationTable';
 type TimelineFrame = { target: string; issue: string; day: number; points: Point[] };
 type Explanation = Contributions & {
@@ -13,18 +15,22 @@ type Explanation = Contributions & {
 };
 const keyOf = (p: Pick<Point, 'latitude' | 'longitude'>) => p.latitude.toFixed(6) + ':' + p.longitude.toFixed(6);
 
-function useArchive<T>(path: string) {
+function useArchive<T>(path: string, revision: number) {
   const [result, setResult] = useState<{ path: string; data?: T; error?: string }>();
   useEffect(() => {
     if (!path) return;
     const controller = new AbortController();
     api.get<T>('/api/research/' + path, { signal: controller.signal })
-      .then(r => setResult({ path, data: r.data }))
+      .then(r => {
+        if (!controller.signal.aborted) setResult(previous =>
+          previous?.path === path && JSON.stringify(previous.data) === JSON.stringify(r.data)
+            ? previous : { path, data: r.data });
+      })
       .catch(() => {
-        if (!controller.signal.aborted) setResult({ path, error: 'Archive unavailable. Check the backend and database.' });
+        if (!controller.signal.aborted) setResult(previous => previous?.path === path && previous.data ? previous : { path, error: 'Archive unavailable. Check the backend and database.' });
       });
     return () => controller.abort();
-  }, [path]);
+  }, [path, revision]);
   return result?.path === path ? result : undefined;
 }
 
@@ -77,24 +83,108 @@ function useMapCells(points?: Point[]) {
   })), [points]);
 }
 
-export default function ResearchArchive({ onBack }: { onBack: () => void }) {
+function targetLabel(issue: string | undefined, horizon: number) {
+  if (!issue) return '…';
+  const date = new Date(issue);
+  date.setUTCDate(date.getUTCDate() + horizon);
+  return date.toLocaleDateString('en-GB', { month: 'short', day: 'numeric', timeZone: 'UTC' });
+}
+
+const refreshInterval = 5 * 60_000;
+const updateTime = new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'Asia/Colombo', day: 'numeric', month: 'short', year: 'numeric',
+  hour: '2-digit', minute: '2-digit', second: '2-digit',
+});
+
+function useForecastData(mode: string, operational: boolean) {
+  type Snapshot = { mode: string; issues?: string[]; dates?: TimelineFrame[]; error?: string; revision: number; updatedAt?: number };
+  const [snapshot, setSnapshot] = useState<Snapshot>();
+  const [refreshing, setRefreshing] = useState(false);
+  const refreshRef = useRef<(() => void) | null>(null);
+  useFocusEffect(useCallback(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    let loading = false;
+    async function load() {
+      if (loading || signal.aborted || AppState.currentState === 'background') return;
+      loading = true;
+      setRefreshing(true);
+      try {
+        const [issues, dates] = await Promise.all([
+          api.get<string[]>('/api/research/forecasts/issues?mode=' + mode, { signal }),
+          api.get<TimelineFrame[]>('/api/research/forecasts/timeline?mode=' + mode, { signal }),
+        ]);
+        if (signal.aborted) return;
+        const updatedAt = Date.now();
+        setSnapshot(previous => {
+          const sameMode = previous?.mode === mode;
+          return {
+            mode, updatedAt, revision: (previous?.revision ?? 0) + 1,
+            issues: sameMode && JSON.stringify(previous.issues) === JSON.stringify(issues.data)
+              ? previous.issues : issues.data,
+            dates: sameMode && JSON.stringify(previous.dates) === JSON.stringify(dates.data)
+              ? previous.dates : dates.data,
+          };
+        });
+      } catch {
+        if (!signal.aborted) setSnapshot(previous => previous?.mode === mode && previous.dates
+          ? { ...previous, error: 'Refresh failed. Showing previously loaded data.' }
+          : { mode, revision: 0, error: 'Archive unavailable. Check the backend and database.' });
+      } finally {
+        loading = false;
+        if (!signal.aborted) setRefreshing(false);
+      }
+    }
+    refreshRef.current = load;
+    void load();
+    const timer = operational ? setInterval(load, refreshInterval) : undefined;
+    const subscription = AppState.addEventListener('change', state => {
+      if (state === 'active') void load();
+    });
+    return () => {
+      refreshRef.current = null;
+      controller.abort();
+      clearInterval(timer);
+      subscription.remove();
+    };
+  }, [mode, operational]));
+  return { archive: snapshot?.mode === mode ? snapshot : undefined, refreshing, refresh: () => refreshRef.current?.() };
+}
+
+export default function ResearchArchive() {
   const [operational, setOperational] = useState(true);
   const [spatial, setSpatial] = useState(true);
-  const [index, setIndex] = useState(0);
+  const [pinnedIssue, setPinnedIssue] = useState<string>();
   const [day, setDay] = useState(1);
   const [playing, setPlaying] = useState(false);
+  const [calendarOpen, setCalendarOpen] = useState(false);
   const [selected, select] = useState<string | null>(null);
   const [scientific, setScientific] = useState(false);
   const mode = operational ? 'prospective_operational' : 'historical_conditional_simulation';
-  const issues = useArchive<string[]>('forecasts/issues?mode=' + mode);
-  const issue = issues?.data?.[index];
+  const { archive, refreshing, refresh } = useForecastData(mode, operational);
+  const revision = archive?.revision ?? 0;
+  const issueDates = archive?.issues;
+  const dates = archive?.dates;
+  // Follow the latest issue until the user browses a specific forecast.
+  const index = pinnedIssue ? Math.max(0, issueDates?.indexOf(pinnedIssue) ?? -1) : 0;
+  const issue = issueDates?.[index];
   const prefix = '?mode=' + mode + '&issue_date=' + issue + '&horizon=';
   const query = prefix + day;
-  const timeline = useArchive<TimelineFrame[]>('forecasts/timeline?mode=' + mode);
-  const dates = timeline?.data;
+  const referenceStatus = useMemo(() => {
+    const result = new Map<string, ReferenceStatus>();
+    for (const { target, points } of dates ?? []) {
+      const count = points.filter(p => operational
+        ? p.references?.some(r => Number.isFinite(r.reference_chl))
+        : Number.isFinite(p.actual_chl_reference)).length;
+      const pending = operational && points.every(p => Array.isArray(p.references));
+      result.set(target, count === points.length ? 'Available' : count ? 'Partial'
+        : pending ? 'Pending' : 'Unavailable');
+    }
+    return result;
+  }, [dates, operational]);
   const canonical = dates?.find(f => f.issue === issue && f.day === day);
   // A manual Day 2/3 choice can be an older prediction for the same target.
-  const frame = useArchive<Point[]>(issue && !canonical ? 'forecasts/frame' + query : '');
+  const frame = useArchive<Point[]>(issue && !canonical ? 'forecasts/frame' + query : '', revision);
   const points = canonical?.points ?? frame?.data;
   const position = dates?.findIndex(f => f.target === points?.[0]?.target_date) ?? -1;
   const ready = position >= 0 && !!dates && dates.length > 1;
@@ -108,14 +198,13 @@ export default function ResearchArchive({ onBack }: { onBack: () => void }) {
   }, [dates]);
   const low = Math.min(scale.low, ...(points ?? []).map(p => p.predicted_chl));
   const high = Math.max(scale.high, ...(points ?? []).map(p => p.predicted_chl));
-  const issueDates = issues?.data;
   useEffect(() => {
     if (!playing || !spatial || !ready || !dates || !issueDates) return;
     const tick = setTimeout(() => {
       const next = dates[(position + 1) % dates.length];
       const nextIndex = issueDates.indexOf(next.issue);
       if (nextIndex < 0) return setPlaying(false);
-      setIndex(nextIndex);
+      setPinnedIssue(next.issue);
       setDay(next.day);
     }, 2500);
     return () => clearTimeout(tick);
@@ -125,10 +214,11 @@ export default function ResearchArchive({ onBack }: { onBack: () => void }) {
     if (!target || !issueDates) return;
     const nextIndex = issueDates.indexOf(target.issue);
     if (nextIndex < 0) return;
-    setIndex(nextIndex);
+    setPinnedIssue(target.issue);
     seek(target.day);
   }
   function seek(d: number) {
+    setCalendarOpen(false);
     setPlaying(false);
     setDay(d);
   }
@@ -136,29 +226,66 @@ export default function ResearchArchive({ onBack }: { onBack: () => void }) {
   const { matches } = filters;
   const point = matches.find(p => keyOf(p) === selected) ?? matches[0];
   const detail = useArchive<Explanation>(point ? 'explainability' + query +
-    '&target_date=' + point.target_date + '&location_id=' + encodeURIComponent(point.location_id) : '');
+    '&target_date=' + point.target_date + '&location_id=' + encodeURIComponent(point.location_id) : '', revision);
   const cells = useMapCells(matches);
 
-  return <ScrollView style={{ backgroundColor: '#EDF5F8' }} contentContainerStyle={s.page}>
-    <View style={s.row}><Choice label="← Historical test results" press={onBack} /></View>
-    <Text style={s.title}>Three-day CHL forecast archive</Text>
-    <View style={s.row}>
-      <Choice label="Archived operational" active={operational} press={() => { setPlaying(false); setOperational(true); setIndex(0); }} />
-      <Choice label="Historical simulation" active={!operational} press={() => { setPlaying(false); setOperational(false); setIndex(0); }} />
-    </View>
-    <Text>{operational ? 'Published forecasts · provisional intervals. Satellite references appear as they become available.'
-      : 'Conditional simulation with exploratory intervals. References may not be independent observations.'}</Text>
-    <View style={s.row}>
-      <Choice label="Older" disabled={index + 1 >= (issues?.data?.length ?? 0)} press={() => { setPlaying(false); setIndex(index + 1); }} />
-      <Text>Issued {issue ?? '…'}</Text>
-      <Choice label="Newer" disabled={!index} press={() => { setPlaying(false); setIndex(index - 1); }} />
-      {[1, 2, 3].map(d => <Choice key={d} label={'Day ' + d} active={day === d} press={() => seek(d)} />)}
-    </View>
-    {!points?.length ? <Text>{issues?.error ?? frame?.error ?? 'Loading archive…'}</Text> : <>
-      <Text style={s.heading}>Target {points[0].target_date} · {cells.length}{cells.length !== points.length ? ' of ' + points.length : ''} coastal locations</Text>
+  const mean = matches.length ? matches.reduce((sum, p) => sum + p.predicted_chl, 0) / matches.length : null;
+  return <ScrollView style={{ backgroundColor: '#EEF4F6' }} contentContainerStyle={s.page}>
+    <View style={s.split}>
+      <View style={{ gap: 5 }}>
+        <Text style={s.kicker}>WESTERN &amp; SOUTHERN SRI LANKA</Text>
+        <Text accessibilityRole="header" style={s.title}>Three-day CHL forecast</Text>
+        <View style={s.row}>
+          <Text style={s.note} accessibilityLiveRegion="polite">
+            Last updated {archive?.updatedAt ? updateTime.format(archive.updatedAt) + ' (Sri Lanka)' : '—'}
+          </Text>
+          <Choice label={refreshing ? 'Refreshing…' : 'Refresh'} disabled={refreshing} press={refresh} />
+        </View>
+        {archive?.updatedAt && archive.error ? <Text accessibilityRole="alert" style={s.note}>{archive.error}</Text> : null}
+      </View>
       <View style={s.row}>
-        <Choice label="3D concentration" active={spatial} press={() => setSpatial(true)} />
-        <Choice label="Coastal map" active={!spatial} press={() => { setPlaying(false); setSpatial(false); }} />
+        <Choice label="Operational" active={operational} press={() => { setPlaying(false); setOperational(true); setPinnedIssue(undefined); }} />
+        <Choice label="Historical simulation" active={!operational} press={() => { setPlaying(false); setOperational(false); setPinnedIssue(undefined); }} />
+      </View>
+    </View>
+    <View style={[s.card, { padding: 14 }]}>
+      <View style={s.split}>
+        <View style={s.row}>
+          <Choice label="‹ Older" disabled={index + 1 >= (issueDates?.length ?? 0)} press={() => { setPlaying(false); setPinnedIssue(issueDates?.[index + 1]); }} />
+          <Text style={s.issue}>Issued {issue ?? '…'}</Text>
+          <Choice label="Newer ›" disabled={!index} press={() => { setPlaying(false); setPinnedIssue(index === 1 ? undefined : issueDates?.[index - 1]); }} />
+          <Choice label={calendarOpen ? 'Close calendar' : 'Forecast calendar'} active={calendarOpen}
+            disabled={!dates?.length || !issueDates?.length || position < 0}
+            press={() => { setPlaying(false); setCalendarOpen(open => !open); }} />
+        </View>
+        <View style={{ flexDirection: 'row', gap: 6, flexGrow: 1, maxWidth: 480 }}>
+          {[1, 2, 3].map(d => <TouchableOpacity key={d} accessibilityRole="button"
+            accessibilityState={{ selected: day === d }} onPress={() => seek(d)}
+            style={[s.day, day === d && s.active]}>
+            <Text style={{ color: day === d ? '#C7F5EF' : '#486581', fontSize: 12 }}>Day {d}</Text>
+            <Text style={{ color: day === d ? 'white' : '#12384B', fontWeight: '700', fontSize: 16 }}>{targetLabel(issue, d)}</Text>
+          </TouchableOpacity>)}
+        </View>
+      </View>
+      {calendarOpen && dates?.length && position >= 0 ? <View>
+        <Text style={s.note}>Select a target date to see its latest available forecast and SHAP explanation.</Text>
+        <Calendar key={mode + dates[position].target} dates={dates.map(f => f.target)}
+          referenceStatus={referenceStatus}
+          selected={dates[position].target} choose={target => seekDate(dates.findIndex(f => f.target === target))} />
+      </View> : null}
+      <Text style={s.note}>{operational ? 'Published forecasts · Provisional intervals. Satellite references appear as they become available.'
+        : 'Conditional simulation with exploratory intervals. References may not be independent observations.'}</Text>
+    </View>
+    {!points?.length ? <Text>{archive?.error ?? frame?.error ?? 'Loading archive…'}</Text> : <>
+      <View style={s.split}>
+        <View style={{ gap: 4 }}>
+          <Text style={s.heading}>Chlorophyll-a · {points[0].target_date}</Text>
+          <Text style={s.note}>{cells.length}{cells.length !== points.length ? ' of ' + points.length : ''} coastal locations{mean != null ? '  ·  Mean CHL ' + mean.toFixed(3) + ' mg/m³' : ''}</Text>
+        </View>
+        <View style={s.row}>
+          <Choice label="3D concentration" active={spatial} press={() => setSpatial(true)} />
+          <Choice label="Coastal map" active={!spatial} press={() => { setPlaying(false); setSpatial(false); }} />
+        </View>
       </View>
       {spatial && points ? <View style={{ backgroundColor: '#203649', borderRadius: 16 }}>
         <SpatialPlot points={points} matches={matches} low={low} high={high} selected={point?.location_id ?? ''}
@@ -169,7 +296,7 @@ export default function ResearchArchive({ onBack }: { onBack: () => void }) {
             <Choice label="Ⅱ Pause" disabled={!playing} press={() => setPlaying(false)} />
             <Text style={{ color: 'white' }}>{ready && dates
               ? points[0].target_date + '  ·  ' + (position + 1) + ' of ' + dates.length
-              : timeline?.error ? 'Timeline unavailable' : 'Loading timeline…'}</Text>
+              : archive?.error ? 'Timeline unavailable' : 'Loading timeline…'}</Text>
           </View>
           {ready && dates && <DateTrack frames={dates} position={position} seek={seekDate} />}
         </View>
@@ -181,9 +308,10 @@ export default function ResearchArchive({ onBack }: { onBack: () => void }) {
         <Text style={s.heading}>CHL history · {landmark(point)[0]} · {point.location_id}</Text>
         {dates?.length ? <LocationHistory key={mode + point.location_id} frames={dates} point={point} operational={operational}
           onSelectDate={i => { select(keyOf(point)); seekDate(i); }} />
-          : <Text>{timeline?.error ?? (dates ? 'No forecast history available' : 'Loading forecast history…')}</Text>}
+          : <Text>{archive?.error ?? (dates ? 'No forecast history available' : 'Loading forecast history…')}</Text>}
       </View>}
       {point && <View style={s.card}>
+        <Text style={s.kicker}>SHAP EXPLANATION · {landmark(point)[0]}</Text>
         <Text style={s.heading}>{point.location_id} · {point.predicted_chl.toFixed(3)} mg/m³ · {point.productivity_category} productivity</Text>
         <Text>Interval {point.lower_chl.toFixed(3)}–{point.upper_chl.toFixed(3)} mg/m³</Text>
         <Text>{point.latitude.toFixed(4)}° N · {point.longitude.toFixed(4)}° E</Text>
@@ -209,10 +337,15 @@ export default function ResearchArchive({ onBack }: { onBack: () => void }) {
 }
 
 const s = StyleSheet.create({
-  page: { width: '100%', maxWidth: 1120, alignSelf: 'center', padding: 20, gap: 16, paddingBottom: 60 },
+  page: { width: '100%', maxWidth: 1120, alignSelf: 'center', paddingHorizontal: 14, paddingTop: 22, gap: 16, paddingBottom: 60 },
   row: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 },
-  chip: { paddingHorizontal: 14, paddingVertical: 12, backgroundColor: 'white', borderRadius: 12 },
-  active: { backgroundColor: '#087F83' },
+  split: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 12 },
+  kicker: { fontSize: 12, letterSpacing: 1.4, fontWeight: '700', color: '#08726F' },
+  issue: { fontSize: 15, fontWeight: '700', color: '#164461' },
+  note: { fontSize: 14, lineHeight: 20, color: '#486581' },
+  day: { flex: 1, alignItems: 'center', backgroundColor: '#EDF4F6', paddingVertical: 8, borderRadius: 10, gap: 3 },
+  chip: { paddingHorizontal: 11, paddingVertical: 11, backgroundColor: '#DDEBEF', borderRadius: 9 },
+  active: { backgroundColor: '#066E71' },
   title: { fontSize: 28, color: '#102A43', fontWeight: '800' },
   heading: { fontSize: 18, color: '#164461', fontWeight: '700' },
   card: { backgroundColor: 'white', borderRadius: 16, padding: 20, gap: 12 },

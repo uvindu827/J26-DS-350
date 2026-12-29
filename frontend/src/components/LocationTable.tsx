@@ -8,9 +8,11 @@ export type Point = {
   lower_chl: number; upper_chl: number; actual_chl_reference: number | null;
 };
 
-// Coastal landmarks for the ten latitude rows of the approved offshore grid.
+// Coastal landmarks for both grids. Southernmost rows extend beyond the coast.
 // These are orientation aids, not station names or maritime boundaries.
 const rows: Record<string, [string, string]> = {
+  '5.8333': ['Galle (SW)', 'Southern'],
+  '5.9167': ['Galle (SW)', 'Southern'],
   '6.0000': ['Galle', 'Southern'],
   '6.0833': ['Dodanduwa', 'Southern'],
   '6.1667': ['Hikkaduwa', 'Southern'],
@@ -21,18 +23,21 @@ const rows: Record<string, [string, string]> = {
   '6.5833': ['Kalutara', 'Western'],
   '6.6667': ['Wadduwa', 'Western'],
   '6.7500': ['Panadura', 'Western'],
+  '6.8333': ['Mount Lavinia', 'Western'],
+  '6.9167': ['Colombo', 'Western'],
 };
-export const landmark = (p: Point) => rows[p.latitude.toFixed(4)] ?? ['Unmapped', '—'];
+type TablePoint = Omit<Point, 'lower_chl' | 'upper_chl' | 'predicted_chl'> & { predicted_chl: number | null };
+export const landmark = (p: Pick<Point, 'latitude'>) => rows[p.latitude.toFixed(4)] ?? ['Unmapped', '—'];
 
 const columns = ['Location ID', 'Offshore from', 'Region', 'Predicted CHL', 'Reference CHL', 'Error', 'Productivity'];
 const widths = [104, 158, 104, 130, 150, 128, 124];
 const tones = { Low: '#2166A2', Medium: '#885000', High: '#006954' };
 const formatError = (n: number) => (n > 0 ? '+' : '') + n.toFixed(4);
 
-function comparison(p: Point, operational: boolean) {
+function comparison(p: TablePoint, operational: boolean) {
   if (!operational) {
     const value = p.actual_chl_reference;
-    return value == null ? ['Unavailable', '—'] : [value.toFixed(4), formatError(p.predicted_chl - value)];
+    return value == null ? ['Unavailable', '—'] : [value.toFixed(4), p.predicted_chl == null ? '—' : formatError(p.predicted_chl - value)];
   }
   if (!p.references?.length) return [p.references ? 'Pending' : 'Unavailable', '—'];
   return [
@@ -56,7 +61,7 @@ function Options({label, options, value, change}: {
   </View>;
 }
 
-export function useLocationFilters(points?: Point[]) {
+export function useLocationFilters<T extends TablePoint>(points?: T[]) {
   const [search, setSearch] = useState('');
   const [area, setArea] = useState('All');
   const [productivity, setProductivity] = useState('All');
@@ -69,8 +74,8 @@ export function useLocationFilters(points?: Point[]) {
   return { matches, search, setSearch, area, setArea, productivity, setProductivity };
 }
 
-export default function LocationTable({ points, filters, selected, operational, onSelect }: {
-  points: Point[]; filters: ReturnType<typeof useLocationFilters>; selected: string; operational: boolean; onSelect: (p: Point) => void;
+export default function LocationTable<T extends TablePoint>({ points, filters, selected, operational, onSelect, analysis = false }: {
+  points: T[]; filters: ReturnType<typeof useLocationFilters<T>>; selected: string; operational: boolean; onSelect: (p: T) => void; analysis?: boolean;
 }) {
   const list = useRef<ScrollView>(null);
   const [order, setOrder] = useState('Default');
@@ -78,7 +83,7 @@ export default function LocationTable({ points, filters, selected, operational, 
   const visible = [...matches];
   if (order !== 'Default') {
     const direction = order === 'Highest first' ? -1 : 1;
-    visible.sort((a,b) => direction * (a.predicted_chl - b.predicted_chl)
+    visible.sort((a,b) => direction * ((a.predicted_chl ?? a.actual_chl_reference ?? 0) - (b.predicted_chl ?? b.actual_chl_reference ?? 0))
       || a.location_id.localeCompare(b.location_id));
   }
   const index = visible.findIndex(p => p.location_id === selected);
@@ -103,7 +108,7 @@ export default function LocationTable({ points, filters, selected, operational, 
   }
   return <View style={s.card}>
     <Text style={s.title}>{points.length} coastal locations · {points[0]?.target_date}</Text>
-    <Text style={s.note}>Select a row to highlight its position. Towns mark approximate coastal areas by latitude. Region refers to the town’s province.</Text>
+    <Text style={s.note}>{analysis ? 'Select a row to update the analysis below.' : 'Select a row to highlight its position.'} Towns mark approximate coastal areas by latitude. Region refers to the town’s province.</Text>
     <Text style={s.note}>CHL and error in mg/m³ · Error = prediction − reference. {operational
       ? 'NRT = near-real-time satellite product. MY = reprocessed product. Errors follow the same order.'
       : 'Historical references may not be independent observations.'}</Text>
@@ -119,7 +124,7 @@ export default function LocationTable({ points, filters, selected, operational, 
       <View style={[s.choices,{gap:16}]}>
         <Options label="Region" options={['All','Western','Southern']} value={area} change={setArea} />
         <Options label="Productivity" options={['All','Low','Medium','High']} value={productivity} change={setProductivity} />
-        <Options label="Predicted CHL" options={['Default','Highest first','Lowest first']} value={order} change={setOrder} />
+        <Options label={points[0]?.predicted_chl === null ? 'Reference CHL' : 'Predicted CHL'} options={['Default','Highest first','Lowest first']} value={order} change={setOrder} />
       </View>
       <Text accessibilityLiveRegion="polite" style={s.caption}>{visible.length} of {points.length} locations</Text>
     </View>
@@ -134,7 +139,7 @@ export default function LocationTable({ points, filters, selected, operational, 
             const [town, region] = landmark(p);
             const active = p.location_id === selected;
             const [reference, error] = comparison(p, operational);
-            const values = [p.location_id, town, region, p.predicted_chl.toFixed(4), reference, error, p.productivity_category];
+            const values = [p.location_id, town, region, p.predicted_chl?.toFixed(4) ?? '—', reference, error, p.productivity_category];
             return <TouchableOpacity key={p.location_id} accessibilityRole="button" accessibilityState={{selected:active}}
               accessibilityLabel={values.join(', ')} onPress={() => {
                 if (!active) clicked.current = p.location_id;

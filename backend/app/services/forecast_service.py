@@ -6,6 +6,8 @@ The /predict endpoint receives 69 ALREADY prepared model features.
 from functools import lru_cache
 from pathlib import Path
 import json
+import sqlite3
+from contextlib import closing
 import math
 
 import numpy as np
@@ -42,7 +44,19 @@ def _row_to_dict(row):
         "prediction_type": "historical_test",
     }
 
+HISTORY = BACKEND_DIR / "data" / "historical" / "history.db"
+
+
+def history_rows(query, args=()):
+    with closing(sqlite3.connect(HISTORY.as_uri() + "?mode=ro", uri=True)) as db:
+        db.row_factory = sqlite3.Row
+        return [dict(r) for r in db.execute(query, args)]
+
+
 def get_historical_prediction(date, latitude: float, longitude: float):
+    if HISTORY.exists():
+        return next((r for r in get_map_predictions(date)
+                     if abs(r["latitude"]-latitude) < 1e-5 and abs(r["longitude"]-longitude) < 1e-5), None)
     df = load_historical_predictions()
     selected = df.loc[(df["date"] == str(date)) &
                       ((df["latitude"] - latitude).abs() < 1e-5) &
@@ -50,9 +64,19 @@ def get_historical_prediction(date, latitude: float, longitude: float):
     return None if selected.empty else _row_to_dict(selected.iloc[0])
 
 def get_available_dates():
+    if HISTORY.exists():
+        return [r["date"] for r in history_rows("SELECT DISTINCT date FROM observations ORDER BY date")]
     return sorted(load_historical_predictions()["date"].dropna().unique().tolist())
 
 def get_map_predictions(date, limit: int = 3000):
+    if HISTORY.exists():
+        cells = history_rows("""SELECT date, latitude, longitude, data_split,
+            predicted_chl_mg_m3, actual_chl_mg_m3, productivity_class,
+            CASE WHEN data_split='test' THEN 'historical_test' ELSE 'historical_reference' END AS prediction_type
+            FROM observations WHERE date=? ORDER BY latitude, longitude""", (str(date),))
+        if len(cells) > limit:
+            raise ValueError("Too many historical cells")
+        return cells
     df = load_historical_predictions()
     subset = df.loc[df["date"] == str(date)].sort_values(["latitude", "longitude"])
     if len(subset) > limit:
@@ -123,10 +147,21 @@ def load_research_environment():
 
 
 def get_research_analysis(latitude: float, longitude: float, until_date: str, days: int = 90):
-    """Return available historical test samples, never synthetic or future values.
-
-    Environmental fields are STANDARDIZED model inputs, not original physical units.
-    """
+    """Use unscaled archive values when installed. Legacy test CSV inputs are standardized."""
+    if HISTORY.exists():
+        records = history_rows("""SELECT date, data_split, actual_chl_mg_m3, predicted_chl_mg_m3,
+            abs(predicted_chl_mg_m3 - actual_chl_mg_m3) AS absolute_error_mg_m3,
+            productivity_class, sst, sss, nitrate, phosphate, silicate
+            FROM observations WHERE (latitude, longitude) = (
+                SELECT latitude, longitude FROM observations WHERE latitude BETWEEN ? AND ?
+                AND longitude BETWEEN ? AND ? LIMIT 1)
+            AND date BETWEEN date(?, ?) AND ? ORDER BY date""",
+            (latitude-1e-5, latitude+1e-5, longitude-1e-5, longitude+1e-5,
+             until_date, f"-{days-1} days", until_date))
+        for row in records:
+            row["environment"] = {field: row.pop(field) for field in ENVIRONMENT_FIELDS}
+        return dict(latitude=latitude, longitude=longitude, until_date=until_date,
+                    environment_units="source_values", count=len(records), records=records)
     predictions = load_historical_predictions()
     location = predictions.loc[
         (predictions['latitude'] - latitude).abs().lt(1e-5) &
