@@ -1,5 +1,6 @@
 
 from fastapi import FastAPI
+from app.api.routes.exports import router as export_router
 from fastapi.middleware.cors import CORSMiddleware
 from app.api.routes.forecast import router as forecast_router
 from app.api.routes.research import router as research_router
@@ -43,3 +44,4 @@ def health():
 
 app.include_router(forecast_router)
 app.include_router(research_router)
+app.include_router(export_router)

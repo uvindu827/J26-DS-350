@@ -28,7 +28,7 @@ def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def align(folder, locations, issue):
+def align(folder, locations, issue, *, comparison=None):
     """Build daily matrices in location order. NRT takes priority during overlap."""
     dates = pd.date_range(issue - pd.Timedelta(days=44), issue + pd.Timedelta(days=3))
     coords = {k: xr.DataArray(locations[k].values, dims="point") for k in ("latitude", "longitude")}
@@ -67,6 +67,12 @@ def align(folder, locations, issue):
     check(diff.size > 0, "No MY/NRT overlap")
     my = data["my"].values[overlap.values]
     nrt = data["nrt"].values[overlap.values]
+    if comparison is not None:
+        days = overlap.any(axis=1)
+        check(overlap.loc[days].all().all(), "Incomplete daily overlap")
+        for day in overlap.index[days]:
+            comparison[str(day.date())] = np.stack(
+                [data[k].loc[day].to_numpy() for k in ("my", "nrt")])
     def category(x):
         return np.where(x < 0.2126709519, 0, np.where(x > 0.4330995018, 2, 1))
     metrics = dict(paired_count=diff.size, mae=np.abs(diff).mean(), rmse=np.sqrt(np.mean(diff**2)),
@@ -102,7 +108,7 @@ def features(state, t, day, spatial, names):
     return frame
 
 
-def forecast(dates, state, spatial, model_dir):
+def forecast(dates, state, spatial, model_dir, *, historical=False):
     """Fill trailing missing days first. Last three dates are the forecast horizon."""
     state = state.copy()
     known = np.isfinite(state[:, :, 0]).all(axis=1)
@@ -120,7 +126,10 @@ def forecast(dates, state, spatial, model_dir):
         imputed = imputer.transform(raw)
         scaled = scaler.transform(imputed)
         matrix = xgb.DMatrix(scaled, feature_names=model.feature_names)
-        log = model.predict(matrix, iteration_range=rounds).astype(float)
+        log = model.predict(matrix, iteration_range=rounds)
+        # The historical rolling notebook applied expm1 directly to float32.
+        if not historical:
+            log = log.astype(float)
         state[t,:,0] = np.maximum(0, np.expm1(log))
         contributions = model.predict(matrix, iteration_range=rounds, pred_contribs=True)
         yield day, raw, imputed, scaled, log, state[t,:,0].copy(), contributions

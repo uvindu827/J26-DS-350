@@ -1,4 +1,5 @@
 """Read-only views of the verified research archive."""
+import json
 import sqlite3
 from collections import Counter
 from contextlib import closing
@@ -11,15 +12,53 @@ from fastapi import APIRouter, HTTPException, Query
 router = APIRouter(prefix="/api/research", tags=["Research archive"])
 
 
-@router.get("/notifications")
-def notifications(limit: int = Query(default=20, ge=1, le=100)):
-    from app.services.notifications import history
-    return history(limit)
-
-
 DB = Path(__file__).resolve().parents[3] / "data" / "marine_research.db"
 Mode = Literal["historical_conditional_simulation", "prospective_operational"]
 OP = "prospective_operational"
+
+
+def last_job():
+    """Return only the latest issue's lifecycle state, never private alert text."""
+    from app.services.notifications import DB as events
+    if not events.is_file():
+        return None
+    try:
+        with closing(sqlite3.connect(events.as_uri()+"?mode=ro", uri=True, timeout=1)) as db:
+            row = db.execute("""SELECT issue,status FROM notifications
+                WHERE status IN ('STARTED','SCREENED','PUBLISHED','REVIEW','BLOCKED','DECLINED')
+                ORDER BY issue DESC,id DESC LIMIT 1""").fetchone()
+            if not row:
+                return None
+            validation = db.execute("""SELECT status FROM notifications WHERE issue=?
+                AND status IN ('VALIDATED','VALIDATION_FAILED') ORDER BY id DESC LIMIT 1""",
+                                    (row[0],)).fetchone()
+            return dict(issue=row[0], status=row[1], validation=validation[0] if validation else None)
+    except sqlite3.Error:
+        return None
+
+
+@router.get("/publication")
+def publication(issue_date: date):
+    """Separate the selected publication's recorded decision from later job events."""
+    if not DB.is_file():
+        raise HTTPException(503, "Research archive unavailable")
+    with closing(sqlite3.connect(DB.as_uri()+"?mode=ro", uri=True)) as db:
+        horizons = db.execute("""SELECT forecast_horizon, count(*), count(DISTINCT location_id)
+            FROM forecasts WHERE forecast_mode=? AND issue_date=?
+            GROUP BY forecast_horizon ORDER BY forecast_horizon""", (OP, str(issue_date))).fetchall()
+        if not horizons:
+            raise HTTPException(404, "No operational publication for this date")
+        review = None
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='live_reviews'").fetchone():
+            row = db.execute("SELECT audit_json FROM live_reviews WHERE issue=?", (str(issue_date),)).fetchone()
+            if row:
+                audit = json.loads(row[0])
+                result = audit["screening"]
+                review = dict(automatic=audit["automatic"], approved_utc=audit["approved_utc"],
+                              policy=result["policy"], decision=result["decision"],
+                              reasons=result.get("reasons", []))
+    return dict(issue=str(issue_date), complete=horizons == [(1,34,34),(2,34,34),(3,34,34)],
+                review=review, latest_job=last_job())
 
 
 @router.get("/validation")
@@ -95,6 +134,46 @@ def attach_references(points, issue=None, horizon=None):
                 point = by_key.get(row[:4])
                 if point is not None:
                     point["references"].append(dict(zip(row.keys()[2:], row[2:])))
+
+
+@router.get("/forecasts/dashboard")
+def dashboard(view: Literal["latest", "archive"]):
+    """Split complete issues before ranking targets, so overlapping leads remain accessible."""
+    points = rows("""
+        WITH grids AS (
+            SELECT forecast_mode,issue_date,target_date,forecast_horizon
+            FROM forecasts
+            WHERE forecast_horizon BETWEEN 1 AND 3
+              AND target_date=date(issue_date,'+'||forecast_horizon||' days')
+            GROUP BY forecast_mode,issue_date,target_date,forecast_horizon
+            HAVING count(*)=34 AND count(DISTINCT location_id)=34
+        ), complete AS (
+            SELECT forecast_mode,issue_date FROM grids
+            GROUP BY forecast_mode,issue_date HAVING count(*)=3
+        ), latest AS (
+            SELECT max(issue_date) AS newest FROM complete WHERE forecast_mode=?
+        ), ranked AS (
+            SELECT grids.*, row_number() OVER (
+                PARTITION BY target_date ORDER BY issue_date DESC, forecast_mode DESC
+            ) AS priority
+            FROM grids JOIN complete USING(forecast_mode,issue_date) CROSS JOIN latest
+            WHERE (forecast_mode=? AND issue_date IS newest)=?
+        )
+        SELECT forecast_mode,issue_date,forecast_horizon,target_date,location_id,latitude,longitude,
+               predicted_chl,productivity_category,lower_chl,upper_chl,actual_chl_reference,prediction_type
+        FROM ranked JOIN forecasts USING(forecast_mode,issue_date,forecast_horizon,target_date)
+        WHERE priority=1 ORDER BY target_date,location_id
+    """, (OP, OP, int(view=="latest")))
+    attach_references([p for p in points if p["forecast_mode"]==OP])
+    frames = {}
+    for p in points:
+        target = p["target_date"]
+        mode, issue, day = p.pop("forecast_mode"), p.pop("issue_date"), p.pop("forecast_horizon")
+        backfill = p.pop("prediction_type")=="retrospective_backfill"
+        if target not in frames:
+            frames[target] = dict(target=target, mode=mode, issue=issue, day=day, backfill=backfill, points=[])
+        frames[target]["points"].append(p)
+    return list(frames.values())
 
 
 @router.get("/forecasts/timeline")

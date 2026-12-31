@@ -1,15 +1,17 @@
+import ExportButton from './ExportButton';
 import { useFocusEffect } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AppState, Platform, Pressable, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import api from '../services/api';
 import CoastalMap from './CoastalMap';
+import PublicationPanel from './PublicationPanel';
 import ShapCharts, { type Contributions } from './ShapCharts';
 import SpatialPlot from './SpatialPlot';
 
 import LocationHistory from './LocationHistory';
 import { Calendar, type ReferenceStatus } from './HistoricalSelection';
 import LocationTable, { landmark, useLocationFilters, type Point } from './LocationTable';
-type TimelineFrame = { target: string; issue: string; day: number; points: Point[] };
+type TimelineFrame = { mode: string; backfill: boolean; target: string; issue: string; day: number; points: Point[] };
 type Explanation = Contributions & {
   simple_explanation: string; scientific_explanation: string; explanation_provenance: string;
 };
@@ -96,7 +98,7 @@ const updateTime = new Intl.DateTimeFormat('en-GB', {
   hour: '2-digit', minute: '2-digit', second: '2-digit',
 });
 
-function useForecastData(mode: string, operational: boolean) {
+function useForecastData(mode: 'latest' | 'archive') {
   type Snapshot = { mode: string; issues?: string[]; dates?: TimelineFrame[]; error?: string; revision: number; updatedAt?: number };
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [refreshing, setRefreshing] = useState(false);
@@ -110,18 +112,19 @@ function useForecastData(mode: string, operational: boolean) {
       loading = true;
       setRefreshing(true);
       try {
-        const [issues, dates] = await Promise.all([
-          api.get<string[]>('/api/research/forecasts/issues?mode=' + mode, { signal }),
-          api.get<TimelineFrame[]>('/api/research/forecasts/timeline?mode=' + mode, { signal }),
-        ]);
+        const dates = await api.get<TimelineFrame[]>('/api/research/forecasts/dashboard', {
+          signal, params: { view: mode }, timeout: 30000,
+        });
+        // Every complete issue owns its first target, even when later leads overlap.
+        const issues = [...new Set(dates.data.map(f => f.issue))].reverse();
         if (signal.aborted) return;
         const updatedAt = Date.now();
         setSnapshot(previous => {
           const sameMode = previous?.mode === mode;
           return {
             mode, updatedAt, revision: (previous?.revision ?? 0) + 1,
-            issues: sameMode && JSON.stringify(previous.issues) === JSON.stringify(issues.data)
-              ? previous.issues : issues.data,
+            issues: sameMode && JSON.stringify(previous.issues) === JSON.stringify(issues)
+              ? previous.issues : issues,
             dates: sameMode && JSON.stringify(previous.dates) === JSON.stringify(dates.data)
               ? previous.dates : dates.data,
           };
@@ -137,7 +140,7 @@ function useForecastData(mode: string, operational: boolean) {
     }
     refreshRef.current = load;
     void load();
-    const timer = operational ? setInterval(load, refreshInterval) : undefined;
+    const timer = setInterval(load, refreshInterval);
     const subscription = AppState.addEventListener('change', state => {
       if (state === 'active') void load();
     });
@@ -147,12 +150,12 @@ function useForecastData(mode: string, operational: boolean) {
       clearInterval(timer);
       subscription.remove();
     };
-  }, [mode, operational]));
+  }, [mode]));
   return { archive: snapshot?.mode === mode ? snapshot : undefined, refreshing, refresh: () => refreshRef.current?.() };
 }
 
 export default function ResearchArchive() {
-  const [operational, setOperational] = useState(true);
+  const [latest, setLatest] = useState(true);
   const [spatial, setSpatial] = useState(true);
   const [pinnedIssue, setPinnedIssue] = useState<string>();
   const [day, setDay] = useState(1);
@@ -160,28 +163,43 @@ export default function ResearchArchive() {
   const [calendarOpen, setCalendarOpen] = useState(false);
   const [selected, select] = useState<string | null>(null);
   const [scientific, setScientific] = useState(false);
-  const mode = operational ? 'prospective_operational' : 'historical_conditional_simulation';
-  const { archive, refreshing, refresh } = useForecastData(mode, operational);
+  const showLatest = useCallback(() => {
+    setLatest(true);
+    setPinnedIssue(undefined);
+    setDay(1);
+    setCalendarOpen(false);
+    setPlaying(false);
+  }, []);
+  // Reset on tab entry only. Background refreshes must respect archive browsing.
+  useFocusEffect(useCallback(() => {
+    showLatest();
+    return () => setPlaying(false);
+  }, [showLatest]));
+  const { archive, refreshing, refresh } = useForecastData(latest ? 'latest' : 'archive');
   const revision = archive?.revision ?? 0;
   const issueDates = archive?.issues;
   const dates = archive?.dates;
   // Follow the latest issue until the user browses a specific forecast.
   const index = pinnedIssue ? Math.max(0, issueDates?.indexOf(pinnedIssue) ?? -1) : 0;
   const issue = issueDates?.[index];
+  const selectedIssue = dates?.find(f => f.issue === issue);
+  const mode = selectedIssue?.mode;
+  const operational = mode === 'prospective_operational';
   const prefix = '?mode=' + mode + '&issue_date=' + issue + '&horizon=';
   const query = prefix + day;
   const referenceStatus = useMemo(() => {
     const result = new Map<string, ReferenceStatus>();
-    for (const { target, points } of dates ?? []) {
-      const count = points.filter(p => operational
+    for (const { target, points, mode: frameMode } of dates ?? []) {
+      const live = frameMode === 'prospective_operational';
+      const count = points.filter(p => live
         ? p.references?.some(r => Number.isFinite(r.reference_chl))
         : Number.isFinite(p.actual_chl_reference)).length;
-      const pending = operational && points.every(p => Array.isArray(p.references));
+      const pending = live && points.every(p => Array.isArray(p.references));
       result.set(target, count === points.length ? 'Available' : count ? 'Partial'
         : pending ? 'Pending' : 'Unavailable');
     }
     return result;
-  }, [dates, operational]);
+  }, [dates]);
   const canonical = dates?.find(f => f.issue === issue && f.day === day);
   // A manual Day 2/3 choice can be an older prediction for the same target.
   const frame = useArchive<Point[]>(issue && !canonical ? 'forecasts/frame' + query : '', revision);
@@ -204,17 +222,17 @@ export default function ResearchArchive() {
       const next = dates[(position + 1) % dates.length];
       const nextIndex = issueDates.indexOf(next.issue);
       if (nextIndex < 0) return setPlaying(false);
-      setPinnedIssue(next.issue);
+      setPinnedIssue(latest ? undefined : next.issue);
       setDay(next.day);
     }, 2500);
     return () => clearTimeout(tick);
-  }, [playing, spatial, ready, dates, issueDates, position]);
+  }, [playing, spatial, ready, dates, issueDates, position, latest]);
   function seekDate(i: number) {
     const target = dates?.[i];
     if (!target || !issueDates) return;
     const nextIndex = issueDates.indexOf(target.issue);
     if (nextIndex < 0) return;
-    setPinnedIssue(target.issue);
+    setPinnedIssue(latest ? undefined : target.issue);
     seek(target.day);
   }
   function seek(d: number) {
@@ -244,16 +262,16 @@ export default function ResearchArchive() {
         {archive?.updatedAt && archive.error ? <Text accessibilityRole="alert" style={s.note}>{archive.error}</Text> : null}
       </View>
       <View style={s.row}>
-        <Choice label="Operational" active={operational} press={() => { setPlaying(false); setOperational(true); setPinnedIssue(undefined); }} />
-        <Choice label="Historical simulation" active={!operational} press={() => { setPlaying(false); setOperational(false); setPinnedIssue(undefined); }} />
+        <Choice label="Latest 3 days" active={latest} press={showLatest} />
+        <Choice label="Forecast archive" active={!latest} press={() => { setPlaying(false); setCalendarOpen(false); setLatest(false); setPinnedIssue(undefined); setDay(1); }} />
       </View>
     </View>
     <View style={[s.card, { padding: 14 }]}>
       <View style={s.split}>
         <View style={s.row}>
-          <Choice label="‹ Older" disabled={index + 1 >= (issueDates?.length ?? 0)} press={() => { setPlaying(false); setPinnedIssue(issueDates?.[index + 1]); }} />
+          {!latest && <Choice label="‹ Older" disabled={index + 1 >= (issueDates?.length ?? 0)} press={() => { setPlaying(false); setPinnedIssue(issueDates?.[index + 1]); }} />}
           <Text style={s.issue}>Issued {issue ?? '…'}</Text>
-          <Choice label="Newer ›" disabled={!index} press={() => { setPlaying(false); setPinnedIssue(index === 1 ? undefined : issueDates?.[index - 1]); }} />
+          {!latest && <Choice label="Newer ›" disabled={!index} press={() => { setPlaying(false); setPinnedIssue(index === 1 ? undefined : issueDates?.[index - 1]); }} />}
           <Choice label={calendarOpen ? 'Close calendar' : 'Forecast calendar'} active={calendarOpen}
             disabled={!dates?.length || !issueDates?.length || position < 0}
             press={() => { setPlaying(false); setCalendarOpen(open => !open); }} />
@@ -269,12 +287,16 @@ export default function ResearchArchive() {
       </View>
       {calendarOpen && dates?.length && position >= 0 ? <View>
         <Text style={s.note}>Select a target date to see its latest available forecast and SHAP explanation.</Text>
-        <Calendar key={mode + dates[position].target} dates={dates.map(f => f.target)}
+        <Calendar key={String(mode) + dates[position].target} dates={dates.map(f => f.target)}
           referenceStatus={referenceStatus}
           selected={dates[position].target} choose={target => seekDate(dates.findIndex(f => f.target === target))} />
       </View> : null}
+      {issue && <Text style={s.kicker}>{operational ? 'Operational forecast' :
+        selectedIssue?.backfill ? 'Historical simulation · Retrospective backfill' : 'Historical simulation'}</Text>}
       <Text style={s.note}>{operational ? 'Published forecasts · Provisional intervals. Satellite references appear as they become available.'
         : 'Conditional simulation with exploratory intervals. References may not be independent observations.'}</Text>
+      {issue && mode && <ExportButton dataset="forecast" label="Export full 3-day forecast + SHAP" params={{issue,mode}}/>}
+      {operational && issue && <PublicationPanel issue={issue} revision={revision}/>}
     </View>
     {!points?.length ? <Text>{archive?.error ?? frame?.error ?? 'Loading archive…'}</Text> : <>
       <View style={s.split}>
@@ -306,7 +328,7 @@ export default function ResearchArchive() {
         onSelect={p => { setPlaying(false); select(keyOf(p)); }} />}
       {point && <View style={s.card}>
         <Text style={s.heading}>CHL history · {landmark(point)[0]} · {point.location_id}</Text>
-        {dates?.length ? <LocationHistory key={mode + point.location_id} frames={dates} point={point} operational={operational}
+        {dates?.length ? <LocationHistory key={String(latest) + point.location_id + dates.length} frames={dates} point={point} operational={operational}
           onSelectDate={i => { select(keyOf(point)); seekDate(i); }} />
           : <Text>{archive?.error ?? (dates ? 'No forecast history available' : 'Loading forecast history…')}</Text>}
       </View>}

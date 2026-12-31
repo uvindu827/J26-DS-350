@@ -99,27 +99,53 @@ original workflow configuration in place. The job verifies their fingerprints.
 
 ### Provisional automatic publication and alerts
 
-The local file `data/automation/automatic-v1.enabled` must contain exactly
-`conditional-screen-v1` to allow automatic publication. Rename the file to
+The existing local switch `data/automation/automatic-v1.enabled` selects a policy
+by its contents. Use `conditional-screen-v2` for [Green/Amber/Red screening](backend/SCIENTIFIC_SCREENING.md)
+or `conditional-screen-v1` for the original policy. Rename the file to
 `automatic-v1.disabled` to require manual review for every future issue. An existing
 pending review always stays manual. The scheduled action remains `fetch`.
 
-The provisional screen uses seven overlapping conditional reviews from December
+The original provisional screen uses seven overlapping conditional reviews from December
 17–23, 2026. These cases are calibration examples, not independent validation.
 Require full coverage, unchanged versions/parts, at most two missing trailing CHL
 days, at least 884 pairs, Pearson r ≥ 0.93956, category agreement ≥ 92.08%,
 MAE ≤ 0.014168, RMSE ≤ 0.038663 and maximum discrepancy ≤ 0.747023 mg/m³.
-These measure MY/NRT consistency, not forecast accuracy. A warning pauses the job.
+These measure MY/NRT consistency. Under v1 a warning pauses the job. Under v2
+Green and Amber publish conditionally, with Amber warnings recorded in SQLite.
+Red requires manual review. Forecast accuracy is evaluated separately.
 Technical failures block publication. The model and source limitations still apply.
 SQLite `live_reviews` records mode, limits and rationale with each new issue.
 
 The separate local `data/notifications.db` stores decisions and delivery attempts
 even if the forecast database is unavailable. From `backend`, use
 `.\.venv\Scripts\python.exe notification_job.py history` or
-`GET /api/research/notifications` after starting the updated API. REVIEW and BLOCKED
+the Notifications tab in the private admin console. The public notification
+history endpoint was retired. REVIEW and BLOCKED
 events queue Windows and SMTP alerts. Normal success stays in history only.
 Submitted means accepted by Windows or the SMTP server, not confirmed receipt.
 If SQLite itself fails, check `data/automation/notification-fallback.log`.
+
+### Local admin console
+
+From the backend directory run `.\.venv\Scripts\python.exe admin.py` in a terminal.
+On the first launch choose a username and a unique password of at least 15 characters.
+Open [FishGuard Admin](http://127.0.0.1:8011/) on this computer. Use the exact address.
+The console runs independently of Expo, the public API and the scheduled tasks.
+Keep its terminal open while using the console. Stop it with Ctrl+C.
+
+One local account is stored under `%LOCALAPPDATA%\FishGuard\admin.json` with a
+salted scrypt password hash. To replace the account, stop the server and run
+`.\.venv\Scripts\python.exe admin.py --reset-password`. A new login invalidates the
+previous session. Sessions expire after 30 minutes without requests or two hours total. Overview
+refreshes every two minutes, so sign out before leaving the computer.
+This local HTTP console is for the trusted Windows account only. Keep it on loopback.
+
+Scientific review is available for today's pending REVIEW event before Sri Lanka
+midnight. Check the product windows, policy limits, discrepancies and limitations.
+Leave the issue pending if acceptance is unjustified. Approval requires reviewer
+name, rationale, acknowledgment and typing APPROVE. The original screen, account
+and decision are recorded with the publication. Consult Forecast history if a
+submission is interrupted. The terminal review workflow remains available.
 
 On a new Windows account, run `.\configure_mail.ps1` interactively. The SMTP app
 password is encrypted with Windows DPAPI for the current user. Keep local configuration
@@ -140,6 +166,19 @@ Run `.\.venv\Scripts\python.exe prospective.py --through 2026-12-22` for the cum
 report by product, version and horizon. Omit the date option to use yesterday in
 Sri Lanka. Add `--export data/matches.csv` to write a new, non-overwriting CSV.
 The API provides `GET /api/research/validation?through=2026-12-22`.
+
+On the Forecast tab, open **Forecast verification** to inspect the selected
+issue's original approval and compare model performance with persistence.
+`GET /api/research/publication?issue_date=2026-12-30` returns public approval
+metadata, three-day grid completeness and the latest recorded job state.
+Older issues without a local audit display an archive label. A manual approval
+after REVIEW retains that original screening result. Later policy changes do
+not reclassify past issues. Job status comes from logged events, not a scheduler
+heartbeat. If the laptop misses an entire execution there may be no new event.
+
+Performance figures cover the operational archive through yesterday in Sri Lanka
+and can be filtered by forecast day. They are independent of the displayed
+location, issue and map filters. MY and NRT are reported separately.
 
 After a successful daily fetch and screening, the backend indexes available CHL
 references for earlier target dates, even if this issue is held for review. It saves

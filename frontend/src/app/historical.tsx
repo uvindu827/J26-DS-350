@@ -1,3 +1,4 @@
+import ExportButton from '../components/ExportButton';
 import LocationTable, { landmark } from '../components/LocationTable';
 import { cellKey as keyOf } from '../components/historical-locations';
 import { dashboard } from '../components/dashboard-styles';
@@ -127,6 +128,7 @@ export default function HistoricalScreen() {
           </Panel>
         </View>
 
+        {!!mapped.length && <ExportButton dataset="historical" label="Export filtered locations" params={{day:date,ids:mapped.map(p=>p.location_id).join(",")}}/>}
         {points.length > 0 && <LocationTable points={points} filters={filters} operational={false}
           selected={selected?.location_id ?? ''} onSelect={p => select(keyOf(p))} />}
 

@@ -1,3 +1,4 @@
+import ExportButton from '../components/ExportButton';
 import Relationships from '../components/Relationships';
 import LongTermChl from '../components/LongTermChl';
 import LocationTable, { landmark } from '../components/LocationTable';
@@ -154,6 +155,7 @@ export default function AnalysisScreen() {
               <Text style={styles.buttonText}>{showTrends?'Hide trends':'Explore trends'}</Text>
             </TouchableOpacity>
           </View>
+          {showTrends && <ExportButton dataset="analysis" label="Export trends and anomalies" params={{lat:selected.latitude,lon:selected.longitude,end:"2025-12-31",days:10346,interval:"Trend",threshold}}/>}
           {showTrends && <LongTermChl key={keyOf(selected)} latitude={selected.latitude} longitude={selected.longitude}
             threshold={threshold} setThreshold={setThreshold}/>}
         </Panel>
@@ -180,6 +182,7 @@ export default function AnalysisScreen() {
             </View>
           </View>
         </Panel>
+        {days > 0 && <ExportButton dataset="analysis" label="Export analysis · all factors" params={{lat:selected.latitude,lon:selected.longitude,end:date,days,interval,complete:coverage==="Complete seasons only",predicted:selected.predicted_chl != null && source==="Predicted CHL",factor,view}}/>}
         {days > 0 && <LocationAnalysis key={keyOf(selected) + date + days} lat={selected.latitude} lon={selected.longitude}
           date={date} coverage={coverage} interval={interval} days={days} factor={factor} source={selected.predicted_chl == null ? 'Reference CHL' : source} relative={view === 'Overlay trends'} />}
       </>}

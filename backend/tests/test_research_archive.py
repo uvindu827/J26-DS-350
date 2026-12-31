@@ -68,7 +68,12 @@ class ArchiveTests(unittest.TestCase):
             mode = row["forecast_mode"]
             params = dict(mode=mode, issue_date=row["issue_date"], horizon=row["forecast_horizon"])
             issues = client.get(base + "forecasts/issues", params={"mode": mode}).json()
-            self.assertEqual(len(issues), len(dates) if mode == OP else 212)
+            if mode == OP:
+                self.assertEqual(issues, dates)
+            else:
+                import pandas as pd
+                end = "2026-12-14" if "2026-11-29" in issues else "2026-11-28"
+                self.assertEqual(issues, list(pd.date_range("2026-05-01",end).strftime("%Y-%m-%d"))[::-1])
             frame = client.get(base + "forecasts/frame", params=params).json()
             self.assertEqual(len(frame), 34)
             self.assertEqual(frame, client.get(base + "visualization/3d", params=params).json())

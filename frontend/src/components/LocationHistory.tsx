@@ -10,13 +10,14 @@ const colors = ['#087F83', '#C55012', '#6246B8', '#2267AD'];
 export function historySeries(frames: Frame[], id: string, operational: boolean) {
   const rows = frames.map(f => f.points.find(p => p.location_id === id));
   const series = [{ name: 'Predicted', values: rows.map(p => p?.predicted_chl ?? null) }];
-  if (operational) {
+  if (operational || rows.some(p => p?.references?.length)) {
     const products = new Set(rows.flatMap(p => p?.references?.map(r => r.product) ?? []));
     for (const product of [...products].sort().reverse()) {
       series.push({ name: product + ' reference', values: rows.map(p =>
         p?.references?.find(r => r.product === product)?.reference_chl ?? null) });
     }
-  } else {
+  }
+  if (rows.some(p => p?.actual_chl_reference != null)) {
     series.push({ name: 'Historical reference', values: rows.map(p => p?.actual_chl_reference ?? null) });
   }
   return series;

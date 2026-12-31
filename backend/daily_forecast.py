@@ -1,7 +1,8 @@
 """Daily local research job with provisional automatic screening and manual exceptions."""
 import argparse
 from app.services import notifications as alerts
-from app.services.scientific_validation import evaluate
+from app.services.scientific_validation import evaluate, VERSION as V1
+from app.services.traffic_light import screen, VERSION as V2
 from contextlib import closing
 from datetime import datetime, timezone, timedelta
 import hashlib
@@ -42,7 +43,7 @@ def exists(db, issue):
                       (MODE, str(issue))).fetchone() is not None
 
 
-def evidence(folder, issue):
+def evidence(folder, issue, comparison=None):
     specs = config()["datasets"]
     windows = {k: plan(k, v, json.loads((folder / f"catalogue_{k}.json").read_bytes()), issue)
                for k, v in specs.items()}
@@ -57,7 +58,7 @@ def evidence(folder, issue):
         require(datetime.fromisoformat(m["completed"]).astimezone(ZONE).date() == issue, "Wrong retrieval day")
     locations = pd.read_csv(SOURCE / "visualization_locations.csv").set_index("location_id").sort_index()
     spatial = spatial_lookup(locations)
-    dates, state, metrics = align(folder, locations, pd.Timestamp(issue))
+    dates, state, metrics = align(folder, locations, pd.Timestamp(issue), comparison=comparison)
     require(state.shape == (48, 34, 6), "Coverage")
     last = pd.Timestamp(windows["chl_nrt"]["end"])
     known = dates <= last
@@ -119,21 +120,71 @@ def rows(inputs, folder, review):
     return result
 
 
-def review_data(folder, issue):
-    summary, inputs = evidence(folder, issue)
+def review_data(folder, issue, comparison=None):
+    summary, inputs = evidence(folder, issue, comparison)
     coords = pd.read_csv(SOURCE / "visualization_locations.csv").set_index("location_id").to_dict("index")
     return dict(evidence=summary, coordinates=coords), inputs
 
 
-def publish(db, issue, folder, automatic=False):
-    review, inputs = review_data(folder, issue)
+def previous_publication(db, issue, coordinates):
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='live_reviews'").fetchone():
+        return None
+    row = db.execute("SELECT issue,audit_json FROM live_reviews WHERE issue<? ORDER BY issue DESC LIMIT 1",
+                     (str(issue),)).fetchone()
+    if not row:
+        return None
+    day, payload = row
+    audit = json.loads(payload)
+    folder = RUNS / day / audit["snapshot"]
+    path = folder / "review.json"
+    require(sha(path) == audit["review_sha256"], "Previous approval hash mismatch")
+    saved = json.loads(path.read_bytes())
+    old = saved["evidence"]
+    require(old["issue"] == day and saved["coordinates"] == coordinates, "Previous grid mismatch")
+    require(sha(folder / "retrieval_manifest.json") == old["manifest"], "Previous manifest changed")
+    pairs = {}
+    locations = pd.DataFrame.from_dict(coordinates, orient="index").sort_index()
+    _, _, metrics = align(folder, locations, pd.Timestamp(day), comparison=pairs)
+    require(metrics == old["metrics"], "Previous comparison changed")
+    return old, pairs
+
+
+def assess(db, issue, folder, review, pairs=None, policy=None):
+    if (policy or configured_policy()) != V2:
+        return evaluate(review["evidence"])
+    if pairs is None:
+        pairs = {}
+        recomputed, _ = review_data(folder, issue, pairs)
+        require(json.loads(json.dumps(recomputed)) == review, "Review changed")
+    try:
+        prior = previous_publication(db, issue, review["coordinates"])
+    except (OSError, ValueError, KeyError) as exc:
+        print("Previous comparison unavailable:", exc)
+        prior = None
+    return screen(review["evidence"], pairs, prior)
+
+
+def allowed(decision):
+    return decision["decision"] in ("GREEN", "AMBER", "PASS")
+
+
+def publish(db, issue, folder, automatic=False, expected=None, *, admin_review=None):
+    pairs = {}
+    review, inputs = review_data(folder, issue, pairs)
     path = folder / "review.json"
     require(json.loads(path.read_bytes()) == json.loads(json.dumps(review)), "Review changed")
-    decision = evaluate(review["evidence"])
-    if automatic:
-        require(decision["decision"] == "PASS" and auto_enabled(), "Automatic approval unavailable")
+    decision = assess(db, issue, folder, review, pairs)
+    require(expected is None or expected == decision, "Screening changed before publication")
+    if admin_review is not None:
+        require(not automatic and expected is not None, "Manual screening required")
+        name, reason, account, digest = admin_review
+        require(name and reason and account and digest == sha(path), "Review changed")
+        require(not (folder/"failed.json").exists(), "Failed snapshot")
+    elif automatic:
+        require(allowed(decision) and configured_policy() == decision["policy"] and auto_enabled(),
+                "Automatic approval unavailable")
         name = "FishGuard automated screening"
-        reason = "Within provisional reference limits. Conditional research use only."
+        reason = decision["decision"] + " · Conditional research only. " + "; ".join(decision["reasons"])
     else:
         print(json.dumps(dict(evidence=review["evidence"], screening=decision), indent=2))
         name = input("Reviewer full name: ").strip()
@@ -145,20 +196,32 @@ def publish(db, issue, folder, automatic=False):
     audit = dict(issue=str(issue), snapshot=folder.name, reviewer=name, rationale=reason,
                  automatic=automatic, screening=decision, review_sha256=sha(path),
                  approved_utc=utc(), limitations=LIMITS)
+    if admin_review is not None:
+        audit.update(admin_account=account, review_channel="local_admin")
     with db:
         db.execute("BEGIN IMMEDIATE")
         require(not exists(db, issue), "Already archived")
+        if admin_review is not None:
+            require(sha(path)==digest and sorted(folder.parent.glob("*/review.json"))[-1]==path
+                    and not (folder/"failed.json").exists(), "Stale review")
         db.execute("CREATE TABLE IF NOT EXISTS live_reviews(issue TEXT PRIMARY KEY, audit_json TEXT NOT NULL)")
         db.execute("INSERT INTO live_reviews VALUES (?,?)", (str(issue), json.dumps(audit)))
         for table, batch in rows(inputs, folder, review).items():
             insert(db, table, batch)
+        if automatic:
+            require(configured_policy() == decision["policy"], "Automatic policy changed")
         require(today() == issue, "Issue deadline expired")
     print("Published 102 forecasts for", issue)
+    return decision
+
+
+def configured_policy():
+    flag = BASE / "automatic-v1.enabled"
+    return flag.read_text(encoding="utf-8-sig").strip() if flag.is_file() else ""
 
 
 def auto_enabled():
-    flag = BASE / "automatic-v1.enabled"
-    return flag.is_file() and flag.read_text().strip() == "conditional-screen-v1"
+    return configured_policy() in (V1, V2)
 
 
 def notify(issue, snapshot, status, message, details=None):
@@ -179,16 +242,19 @@ def notify(issue, snapshot, status, message, details=None):
 
 def process(db, issue, folder, manual=False):
     review = json.loads((folder / "review.json").read_bytes())
-    decision = evaluate(review["evidence"])
-    notify(issue, folder.name, "SCREENED", decision["decision"], decision)
-    if not manual and (decision["decision"] != "PASS" or not auto_enabled()):
-        reason = "; ".join(decision["reasons"]) or "Comparison mode: manual approval required"
+    decision = assess(db, issue, folder, review)
+    label = decision["decision"]
+    summary = label + (": " + "; ".join(decision["reasons"]) if decision["reasons"] else "")
+    notify(issue, folder.name, "SCREENED", summary, decision)
+    if not manual and (not allowed(decision) or not auto_enabled()):
+        reason = summary if auto_enabled() else "Automation disabled. " + summary
         notify(issue, folder.name, "REVIEW", reason + ". Run daily_forecast.py review before midnight Sri Lanka time.", decision)
         print("Pending review:", folder)
         return
-    publish(db, issue, folder, automatic=not manual)
+    publish(db, issue, folder, automatic=not manual, expected=decision)
+    print("Screening:", decision["decision"], *decision["reasons"])
     notify(issue, folder.name, "PUBLISHED", "102 forecasts published after " +
-           ("manual review." if manual else "automated screening."), decision)
+           ("manual review. " if manual else "automated screening. ") + decision["decision"], decision)
 
 
 def validate_previous(db, issue, folder):
@@ -230,18 +296,27 @@ def main():
 
 
 def run(issue, action):
+    if action == "status":
+        print("Configured automatic policy:", configured_policy() if auto_enabled() else "disabled")
     parent = RUNS / str(issue)
     parent.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(DB.as_uri()+"?mode=rw", uri=True)) as db:
         if exists(db, issue):
             print(issue, "already archived. Skipping.")
+            if action == "status":
+                row = db.execute("SELECT audit_json FROM live_reviews WHERE issue=?", (str(issue),)).fetchone()
+                if row:
+                    audit = json.loads(row[0])
+                    result = audit["screening"]
+                    print("Automatic" if audit["automatic"] else "Manual", result["policy"],
+                          result["decision"], *result["reasons"])
             return
         pending = sorted(parent.glob("*/review.json"))
         if pending:
             folder = pending[-1].parent
             if action == "status":
                 print("Pending review:", folder)
-                print(evaluate(json.loads((folder / "review.json").read_bytes())["evidence"]))
+                print(assess(db, issue, folder, json.loads((folder / "review.json").read_bytes())))
             elif action == "review":
                 process(db, issue, folder, manual=True)
             else:

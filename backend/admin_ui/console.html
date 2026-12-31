@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+{% if page=='overview' %}<meta http-equiv="refresh" content="120">{% endif %}
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FishGuard · Forecast operations</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+{% macro badge(value) %}<span class="badge {{ value|lower|replace(' ','-') }}">{{ value }}</span>{% endmacro %}
+{% macro table(rows) %}
+<div class="scroll"><table><thead><tr><th>Target</th><th>Locations</th><th>Mean CHL</th><th>Range · mg/m³</th><th>Low</th><th>Medium</th><th>High</th></tr></thead>
+<tbody>{% for r in rows %}<tr><td>Day {{ r.forecast_horizon }} · {{ r.target_date }}</td><td>{{ r.cells }}</td><td>{{ '%.4f'|format(r.mean) }}</td><td>{{ '%.4f – %.4f'|format(r.low,r.high) }}</td><td>{{ r.low_count }}</td><td>{{ r.medium_count }}</td><td>{{ r.high_count }}</td></tr>{% endfor %}</tbody></table></div>
+{% endmacro %}
+{% macro events_list(events) %}
+{% for e in events %}<article>
+<div>{{ badge(e.status) }} <small>{{ e.created|local }}</small></div>
+<div><a href="/notifications?issue={{e.issue}}">Issue {{ e.issue }}</a><p>{{ e.message }}</p>
+{% for d in e.deliveries %}<small>{{ d.channel|title }} · {{ d.state }} · {{ d.attempts }} attempt(s) {% if d.sent %} · {{ d.sent|local }}{% endif %}</small>{% endfor %}</div></article>
+{% else %}<p>No recorded events.</p>{% endfor %}
+{% endmacro %}
+{% macro screening(s,e) %}
+<section>
+<div class="line"><h2>Scientific screening</h2>{{ badge(s.decision) }}</div>
+<small>{{ s.policy }} · MY and NRT product agreement</small>
+{% for reason in s.reasons %}<p class="{{ 'warning' if reason in s.get('blocks',[]) else 'note' }}">{{ reason }}</p>{% endfor %}
+{% set metrics=s.get('metrics',e.get('metrics',{})) %}
+{% set limits=s.get('baseline',s).get('limits',{}) %}
+{% if metrics %}
+<div class="scroll"><table><thead><tr><th>Measure</th><th>Observed</th><th>Baseline limits</th></tr></thead><tbody>
+{% for k,v in metrics.items() %}<tr><td>{{ k|replace('_',' ')|capitalize }}</td><td>{{ '%.8g'|format(v) }}</td><td>{% if k in limits %}{{ limits[k][0] }} – {{ limits[k][1] if limits[k][1]!=none else 'no upper limit' }}{% endif %}</td></tr>{% endfor %}
+</tbody></table></div>{% endif %}
+{% if s.daily %}<h3>New or revised comparisons</h3>
+{% for day,v in s.daily.items() %}<p><b>{{ day }}</b> · MAE {{ '%.6f'|format(v.mae) }} · RMSE {{ '%.6f'|format(v.rmse) }} · Max {{ '%.6f'|format(v.maximum) }} mg/m³ · {{ v.mismatches }} classification differences</p>{% endfor %}{% endif %}
+{% if e.windows %}<details open><summary>Product coverage and versions</summary>
+{% for name,w in e.windows.items() %}<p>{{ name|upper }} · {{ w.start }} to {{ w.end }} · {{ w.version }}</p>{% endfor %}
+<p>CHL gap days · {{ e.gap_dates|join(', ') or 'None' }}</p></details>{% endif %}
+<details><summary>Full screening record and policy limits</summary><pre>{{ s|tojson(indent=2) }}</pre></details>
+</section>
+{% endmacro %}
+{% if page=='login' %}
+<main class="signin"><section>
+<div class="brand">≋ FishGuard</div><small>LOCAL ADMINISTRATION</small>
+<h1>Sign in</h1><p>Manage daily chlorophyll forecasts and scientific reviews.</p>
+{% if error %}<p role="alert" class="warning">{{error}}</p>{% endif %}
+<form method="post" action="/login">
+<label>Username<input name="username" required maxlength="80" autocomplete="username"></label>
+<label>Password<input type="password" name="password" required maxlength="256" autocomplete="current-password"></label>
+<button>Sign in</button></form></section></main>
+{% else %}
+<header><div class="line"><div class="brand">≋ FishGuard <small>ADMIN</small></div>
+<form action="/logout" method="post"><input type="hidden" name="csrf" value="{{csrf}}">{{ account }} <button class="light">Sign out</button></form></div>
+<nav>{% for url,title,key in [('/','Overview','overview'),('/review','Scientific review','review'),('/history','Forecast history','history'),('/notifications','Notifications','notifications')] %}
+<a href="{{url}}" {% if page==key %}aria-current="page"{% endif %}>{{ title }}</a>{% endfor %}</nav></header>
+<main><small>FORECAST OPERATIONS &nbsp; / &nbsp; SRI LANKA TIME</small>
+{% if page=='overview' %}
+<div class="line"><h1>Daily forecast</h1><a class="button" href="/">Refresh status</a></div>
+<p>Issue {{ issue }} · Checked {{ checked|local }} · Refreshes every 2 minutes</p>
+<div class="cards"><section><small>Today's issue</small><h2>{{ badge(status) }}</h2>
+{% if audit %}<p>{{ 'Automatic' if audit.automatic else 'Manual' }} · {{ audit.screening.decision }} screen</p>{% endif %}
+<a href="{{ '/review' if pending else '/notifications?issue=' ~ issue }}">{{ 'Review snapshot →' if pending else 'View activity →' }}</a></section>
+<section><small>Latest published issue</small><h2>{{latest or 'None'}}</h2><a href="/history">{{total}} operational issues →</a></section>
+<section><small>Prior forecast validation</small><h2>{{ badge(validation) }}</h2><p>{{policy}}</p></section></div>
+{% if latest %}<section><div class="line"><h2>Published outlook · {{latest}}</h2><a href="/history?issue={{latest}}">Forecast details →</a></div>{{ table(targets) }}</section>{% endif %}
+<section><div class="line"><h2>Today's activity</h2><a href="/notifications">All notifications →</a></div>{{events_list(events)}}</section>
+{% elif page=='notifications' %}
+<h1>Notification history</h1>
+<section><form class="line" method="get"><label>Issue date<input type="date" name="issue" required value="{{issue or ''}}"></label><button>Filter</button><a href="/notifications">All dates</a></form>
+<p>Submitted indicates acceptance by the email server or Windows. Delivery to the recipient is unconfirmed.</p>
+{{events_list(events)}}
+<div class="line">{% if offset %}<a href="?offset={{offset-50}}{% if issue %}&amp;issue={{issue}}{% endif %}">← Newer</a>{% endif %}
+{% if more %}<a href="?offset={{offset+50}}{% if issue %}&amp;issue={{issue}}{% endif %}">Older →</a>{% endif %}</div></section>
+{% elif page=='history' and not issue %}
+<h1>Forecast history</h1><p>Published operational issues only. Historical simulations are excluded.</p>
+<section class="scroll"><table><thead><tr><th>Issue</th><th>Targets</th><th>Predictions</th><th>Screen</th><th>Approval</th><th>Activity</th></tr></thead><tbody>
+{% for r in issues %}{% set a=audits.get(r.issue_date) %}
+<tr><td><a href="/history?issue={{r.issue_date}}">{{ r.issue_date }} →</a></td><td>{{r.first}} – {{r.last}}</td><td>{{r.cells}}</td>
+<td>{{ badge(a.screening.decision) if a else 'No local audit' }}</td><td>{{ ('Automatic' if a.automatic else 'Manual') if a else '—' }}</td><td><a href="/notifications?issue={{r.issue_date}}">Events</a></td></tr>{% endfor %}
+</tbody></table></section>
+{% elif page=='history' %}
+<h1>Issue {{ issue }}</h1><a href="/history">← Forecast history</a>
+{% if points %}<section><h2>Published forecast</h2><p>{{points|length}} predictions · {{counts[0]}} SHAP records · {{counts[1]}} explanation records</p>{{table(targets)}}
+{% for day,rows in points|groupby('target_date') %}<details><summary>{{day}} · {{rows|length}} locations</summary><div class="scroll"><table><thead><tr><th>Location</th><th>Coordinates</th><th>CHL · mg/m³</th><th>Interval</th><th>Productivity</th><th>Dominant group</th></tr></thead><tbody>
+{% for r in rows %}<tr><td>{{r.location_id}}</td><td>{{'%.4f, %.4f'|format(r.latitude,r.longitude)}}</td><td>{{'%.5f'|format(r.predicted_chl)}}</td><td>{{'%.4f – %.4f'|format(r.lower_chl,r.upper_chl)}}</td><td>{{r.productivity_category}}</td><td>{{r.dominant_group}}</td></tr>{% endfor %}</tbody></table></div></details>{% endfor %}</section>
+{% if audit %}<section><h2>{{'Automatic publication' if audit.automatic else 'Manual approval'}}</h2>
+<p>{{audit.reviewer}} · {{audit.approved_utc|local}} · {{audit.get('review_channel','Daily workflow')}}</p>
+<p>{{audit.rationale}}</p><small>Snapshot {{audit.snapshot}}</small>
+{% if not evidence %}<p class="warning">Original review file unavailable or digest mismatch.</p>{% endif %}</section>
+{{ screening(screen,evidence) }}{% endif %}
+{% else %}<p>No published forecast for this issue.</p>{% endif %}
+{% elif page=='review' %}
+<h1>Scientific review</h1><p>Issue {{issue}} · Deadline at local midnight</p>
+{% if message %}<section><h2>{{message}}</h2><a href="/notifications?issue={{issue}}">View activity →</a></section>
+{% else %}<section><h2>Pending publication</h2><p>Targets {{evidence.targets|join(' · ')}}</p>
+<p>{{evidence.locations}} locations · {{evidence.environmental_values}} environmental values</p><small>Snapshot {{snapshot}}</small></section>
+{{screening(screen,evidence)}}
+<section><h2>Conditional research approval</h2>
+{% for item in limitations %}<p>{{item}}</p>{% endfor %}
+<form method="post" action="/approve">
+<input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="ticket" value="{{ticket}}">
+<label>Reviewer full name<input required name="reviewer" maxlength="120"></label>
+<label>Scientific rationale<textarea required name="rationale" rows="5" maxlength="5000"></textarea></label>
+<label><input required type="checkbox" name="acknowledge" value="yes"> I have reviewed the evidence and acknowledge all limitations.</label>
+<label>Type APPROVE to publish this issue<input required pattern="APPROVE" name="confirm" autocomplete="off"></label>
+<div class="line"><a href="/">Leave pending</a><button>Approve and publish 102 forecasts</button></div></form></section>{% endif %}
+{% else %}<section><h2>Review interrupted</h2><p role="alert">{{error}}</p><a href="/review">Reopen scientific review →</a></section>{% endif %}
+<footer>FishGuard · Conditional research use only · Local administration</footer></main>
+{% endif %}
+</body></html>

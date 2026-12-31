@@ -28,7 +28,8 @@ class DailyTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "overlap"):
             job.validate_windows(windows, ISSUE)
 
-    def test_review_and_publish(self):
+    @patch.object(job, "configured_policy", return_value=job.V1)
+    def test_review_and_publish(self, _policy):
         with tempfile.TemporaryDirectory() as tmp, closing(sqlite3.connect(":memory:")) as db:
             folder = Path(tmp)
             with closing(sqlite3.connect(job.DB.as_uri()+"?mode=ro", uri=True)) as original:
