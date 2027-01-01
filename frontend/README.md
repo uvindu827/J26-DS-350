@@ -1,56 +1,40 @@
-# Welcome to your Expo app 👋
+# FishGuard AI
 
-This is an [Expo](https://expo.dev) project created with [`create-expo-app`](https://www.npmjs.com/package/create-expo-app).
+The Forecast tab opens the latest three-day issue. The archive preserves the distinction between simulations and operational forecasts. Historical results and Analysis share the selected location and date. Reference chlorophyll can arrive later than a forecast. SHAP contributions explain model output and do not establish causation.
 
-## Get started
+## Local web development
 
-1. Install dependencies
+From the repository root, start the API in PowerShell with the prepared backend environment and research database.
 
-   ```bash
-   npm install
-   ```
-
-2. Start the app
-
-   ```bash
-   npx expo start
-   ```
-
-In the output, you'll find options to open the app in a
-
-- [development build](https://docs.expo.dev/develop/development-builds/introduction/)
-- [Android emulator](https://docs.expo.dev/workflow/android-studio-emulator/)
-- [iOS simulator](https://docs.expo.dev/workflow/ios-simulator/)
-- [Expo Go](https://expo.dev/go), a limited sandbox for trying out app development with Expo
-
-You can start developing by editing the files inside the **app** directory. This project uses [file-based routing](https://docs.expo.dev/router/introduction).
-
-## Get a fresh project
-
-When you're ready, run:
-
-```bash
-npm run reset-project
+```powershell
+cd backend
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
-This command will move the starter code to the **app-example** directory and create a blank **app** directory where you can start developing.
+Open another terminal at the repository root.
 
-### Other setup steps
+```powershell
+cd frontend
+npm ci
+npm run web
+```
 
-- To set up ESLint for linting, run `npx expo lint`, or follow our guide on ["Using ESLint and Prettier"](https://docs.expo.dev/guides/using-eslint/)
-- If you'd like to set up unit testing, follow our guide on ["Unit Testing with Jest"](https://docs.expo.dev/develop/unit-testing/)
-- Learn more about the TypeScript setup in this template in our guide on ["Using TypeScript"](https://docs.expo.dev/guides/typescript/)
+Open the address Expo prints. The API defaults to http://127.0.0.1:8000. To use another server, set the origin in frontend/.env.local and restart Expo.
 
-## Learn more
+```dotenv
+EXPO_PUBLIC_API_URL=http://127.0.0.1:8001
+```
 
-To learn more about developing your project with Expo, look at the following resources:
+Omit the /api suffix. This value is visible in the client. Keep credentials out of it. On a separate device use an address reachable from that device and configure the API to allow the web origin. The interactive Leaflet and Plotly maps target the web browser. Basemap tiles require internet access.
 
-- [Expo documentation](https://docs.expo.dev/): Learn fundamentals, or go into advanced topics with our [guides](https://docs.expo.dev/guides).
-- [Learn Expo tutorial](https://docs.expo.dev/tutorial/introduction/): Follow a step-by-step tutorial where you'll create a project that runs on Android, iOS, and the web.
+The admin dashboard and scheduled forecasting job run separately from Expo.
 
-## Join the community
+## Checks
 
-Join our community of developers creating universal apps.
+```powershell
+npx tsc --noEmit
+npm run lint
+npx expo export --platform web
+```
 
-- [Expo on GitHub](https://github.com/expo/expo): View our open source platform and contribute.
-- [Discord community](https://chat.expo.dev): Chat with Expo users and ask questions.
+Use a new native build to verify changes to the launcher icon, fishguard URL scheme and splash screen.

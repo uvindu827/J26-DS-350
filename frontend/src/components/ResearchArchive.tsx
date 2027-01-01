@@ -6,7 +6,7 @@ import api from '../services/api';
 import CoastalMap from './CoastalMap';
 import PublicationPanel from './PublicationPanel';
 import ShapCharts, { type Contributions } from './ShapCharts';
-import SpatialPlot from './SpatialPlot';
+import SurfaceControls, { useSurfaceSettings } from './SurfaceControls';
 
 import LocationHistory from './LocationHistory';
 import { Calendar, type ReferenceStatus } from './HistoricalSelection';
@@ -29,7 +29,7 @@ function useArchive<T>(path: string, revision: number) {
             ? previous : { path, data: r.data });
       })
       .catch(() => {
-        if (!controller.signal.aborted) setResult(previous => previous?.path === path && previous.data ? previous : { path, error: 'Archive unavailable. Check the backend and database.' });
+        if (!controller.signal.aborted) setResult(previous => previous?.path === path && previous.data ? previous : { path, error: 'Forecast data unavailable. Check your connection and select Refresh.' });
       });
     return () => controller.abort();
   }, [path, revision]);
@@ -45,7 +45,8 @@ function Choice({ label, press, active = false, disabled = false }: {
   </TouchableOpacity>;
 }
 
-function DateTrack({ frames, position, seek }: {
+function DateTrack({ frames, position, seek, horizons }: {
+  horizons: boolean;
   frames: TimelineFrame[]; position: number; seek: (index: number) => void;
 }) {
   const last = frames.length - 1;
@@ -53,10 +54,10 @@ function DateTrack({ frames, position, seek }: {
   const [width, setWidth] = useState(0);
   return <View>
     {Platform.OS === 'web' ?
-      <input type="range" aria-label="Forecast target date" aria-valuetext={frames[position].target}
+      <input type="range" aria-label={horizons ? "Forecast horizon" : "Forecast target date"} aria-valuetext={frames[position].target}
         min={0} max={last} step={1} value={position} onChange={e => seek(Number(e.target.value))}
         style={{ width:'100%', margin:0, height:28, accentColor:'#61DECB', cursor:'pointer' }} /> :
-      <Pressable accessibilityRole="adjustable" accessibilityLabel="Forecast target date"
+      <Pressable accessibilityRole="adjustable" accessibilityLabel={horizons ? "Forecast horizon" : "Forecast target date"}
         accessibilityValue={{min:0,max:last,now:position,text:frames[position].target}}
         accessibilityActions={[{name:'increment'},{name:'decrement'}]}
         onAccessibilityAction={e => seek(position + (e.nativeEvent.actionName === 'increment' ? 1 : -1))}
@@ -132,7 +133,7 @@ function useForecastData(mode: 'latest' | 'archive') {
       } catch {
         if (!signal.aborted) setSnapshot(previous => previous?.mode === mode && previous.dates
           ? { ...previous, error: 'Refresh failed. Showing previously loaded data.' }
-          : { mode, revision: 0, error: 'Archive unavailable. Check the backend and database.' });
+          : { mode, revision: 0, error: 'Forecast data unavailable. Check your connection and select Refresh.' });
       } finally {
         loading = false;
         if (!signal.aborted) setRefreshing(false);
@@ -159,17 +160,22 @@ export default function ResearchArchive() {
   const [spatial, setSpatial] = useState(true);
   const [pinnedIssue, setPinnedIssue] = useState<string>();
   const [day, setDay] = useState(1);
+  const settings = useSurfaceSettings();
+  const { setField } = settings;
+  const [horizons,setHorizons] = useState(false);
   const [playing, setPlaying] = useState(false);
   const [calendarOpen, setCalendarOpen] = useState(false);
   const [selected, select] = useState<string | null>(null);
   const [scientific, setScientific] = useState(false);
   const showLatest = useCallback(() => {
     setLatest(true);
+    setField('Predicted CHL');
+    setHorizons(false);
     setPinnedIssue(undefined);
     setDay(1);
     setCalendarOpen(false);
     setPlaying(false);
-  }, []);
+  }, [setField]);
   // Reset on tab entry only. Background refreshes must respect archive browsing.
   useFocusEffect(useCallback(() => {
     showLatest();
@@ -200,25 +206,37 @@ export default function ResearchArchive() {
     }
     return result;
   }, [dates]);
-  const canonical = dates?.find(f => f.issue === issue && f.day === day);
-  // A manual Day 2/3 choice can be an older prediction for the same target.
-  const frame = useArchive<Point[]>(issue && !canonical ? 'forecasts/frame' + query : '', revision);
-  const points = canonical?.points ?? frame?.data;
-  const position = dates?.findIndex(f => f.target === points?.[0]?.target_date) ?? -1;
-  const ready = position >= 0 && !!dates && dates.length > 1;
-  const scale = useMemo(() => {
-    let low = Infinity, high = -Infinity;
-    for (const f of dates ?? []) for (const p of f.points) {
-      low = Math.min(low, p.predicted_chl);
-      high = Math.max(high, p.predicted_chl);
+  // Archive dates use the latest issue for a target. Horizon playback must
+  // instead retain all three leads from the same issue, including older ones.
+  const byDay = useMemo(()=>dates?.filter(f=>f.issue===issue) ?? [],[dates,issue]);
+  const fixed = spatial && horizons;
+  const second = useArchive<Point[]>(issue && (fixed || day===2) && !byDay.some(f=>f.day===2)
+    ? 'forecasts/frame'+prefix+2 : '',revision);
+  const third = useArchive<Point[]>(issue && (fixed || day===3) && !byDay.some(f=>f.day===3)
+    ? 'forecasts/frame'+prefix+3 : '',revision);
+  const issueFrames = useMemo(()=>{
+    const frames = [...byDay];
+    if (selectedIssue) {
+      for (const [lead, data] of [[2,second?.data],[3,third?.data]] as const) {
+        if (data?.length) frames.push({...selectedIssue,day:lead,target:data[0].target_date,points:data});
+      }
     }
-    return { low, high };
-  }, [dates]);
-  const low = Math.min(scale.low, ...(points ?? []).map(p => p.predicted_chl));
-  const high = Math.max(scale.high, ...(points ?? []).map(p => p.predicted_chl));
+    return frames.sort((a,b)=>a.day-b.day);
+  },[byDay,selectedIssue,second?.data,third?.data]);
+  const points = issueFrames.find(f=>f.day===day)?.points;
+  const frame = day===2 ? second : third;
+  const position = dates?.findIndex(f => f.target === points?.[0]?.target_date) ?? -1;
+  const timeline = fixed ? issueFrames : dates;
+  const cursor = fixed ? day-1 : position;
+  const ready = position >= 0 && !!timeline && (fixed ? timeline.length===3 : timeline.length>1);
   useEffect(() => {
     if (!playing || !spatial || !ready || !dates || !issueDates) return;
     const tick = setTimeout(() => {
+      if (fixed) {
+        setPinnedIssue(latest ? undefined : issue);
+        setDay(day % 3 + 1);
+        return;
+      }
       const next = dates[(position + 1) % dates.length];
       const nextIndex = issueDates.indexOf(next.issue);
       if (nextIndex < 0) return setPlaying(false);
@@ -226,8 +244,9 @@ export default function ResearchArchive() {
       setDay(next.day);
     }, 2500);
     return () => clearTimeout(tick);
-  }, [playing, spatial, ready, dates, issueDates, position, latest]);
+  }, [playing, spatial, ready, dates, issueDates, position, latest, fixed, issue, day]);
   function seekDate(i: number) {
+    setHorizons(false);
     const target = dates?.[i];
     if (!target || !issueDates) return;
     const nextIndex = issueDates.indexOf(target.issue);
@@ -263,7 +282,7 @@ export default function ResearchArchive() {
       </View>
       <View style={s.row}>
         <Choice label="Latest 3 days" active={latest} press={showLatest} />
-        <Choice label="Forecast archive" active={!latest} press={() => { setPlaying(false); setCalendarOpen(false); setLatest(false); setPinnedIssue(undefined); setDay(1); }} />
+        <Choice label="Forecast archive" active={!latest} press={() => { setPlaying(false); setCalendarOpen(false); setLatest(false); setHorizons(false); setPinnedIssue(undefined); setDay(1); }} />
       </View>
     </View>
     <View style={[s.card, { padding: 14 }]}>
@@ -298,11 +317,11 @@ export default function ResearchArchive() {
       {issue && mode && <ExportButton dataset="forecast" label="Export full 3-day forecast + SHAP" params={{issue,mode}}/>}
       {operational && issue && <PublicationPanel issue={issue} revision={revision}/>}
     </View>
-    {!points?.length ? <Text>{archive?.error ?? frame?.error ?? 'Loading archive…'}</Text> : <>
+    {!points?.length ? <Text>{archive?.error ?? frame?.error ?? (dates?.length === 0 || points?.length === 0 ? 'No forecasts available for this selection.' : 'Loading archive…')}</Text> : <>
       <View style={s.split}>
         <View style={{ gap: 4 }}>
           <Text style={s.heading}>Chlorophyll-a · {points[0].target_date}</Text>
-          <Text style={s.note}>{cells.length}{cells.length !== points.length ? ' of ' + points.length : ''} coastal locations{mean != null ? '  ·  Mean CHL ' + mean.toFixed(3) + ' mg/m³' : ''}</Text>
+          <Text style={s.note}>{cells.length}{cells.length !== points.length ? ' of ' + points.length : ''} coastal locations{mean != null ? (spatial && settings.field!=='Predicted CHL' ? '  ·  Mean predicted CHL ' : '  ·  Mean CHL ') + mean.toFixed(3) + ' mg/m³' : ''}</Text>
         </View>
         <View style={s.row}>
           <Choice label="3D concentration" active={spatial} press={() => setSpatial(true)} />
@@ -310,17 +329,18 @@ export default function ResearchArchive() {
         </View>
       </View>
       {spatial && points ? <View style={{ backgroundColor: '#203649', borderRadius: 16 }}>
-        <SpatialPlot points={points} matches={matches} low={low} high={high} selected={point?.location_id ?? ''}
-          onSelect={p => select(keyOf(p))} />
+        <SurfaceControls settings={settings} points={points} matches={matches} frames={timeline ?? []}
+          selected={point?.location_id ?? ''} onSelect={p => { setPlaying(false); select(keyOf(p)); }}
+          horizons={fixed} changePlayback={value => { setPlaying(false); setHorizons(value); }} />
         <View style={{ padding: 14, gap: 10 }}>
           <View style={s.row}>
             <Choice label="▶ Play" active={playing} disabled={!ready || playing} press={() => setPlaying(true)} />
             <Choice label="Ⅱ Pause" disabled={!playing} press={() => setPlaying(false)} />
-            <Text style={{ color: 'white' }}>{ready && dates
-              ? points[0].target_date + '  ·  ' + (position + 1) + ' of ' + dates.length
-              : archive?.error ? 'Timeline unavailable' : 'Loading timeline…'}</Text>
+            <Text style={{ color: 'white' }}>{ready && timeline
+              ? points[0].target_date + '  ·  ' + (fixed ? 'Day ' : '') + (cursor + 1) + ' of ' + timeline.length
+              : archive?.error || second?.error || third?.error ? 'Timeline unavailable' : 'Loading timeline…'}</Text>
           </View>
-          {ready && dates && <DateTrack frames={dates} position={position} seek={seekDate} />}
+          {ready && timeline && <DateTrack frames={timeline} position={cursor} horizons={fixed} seek={fixed ? i=>seek(i+1) : seekDate} />}
         </View>
       </View> :
         <CoastalMap cells={cells} selectedKey={point ? keyOf(point) : null} onSelect={select} />}

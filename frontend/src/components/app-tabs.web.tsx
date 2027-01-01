@@ -1,9 +1,19 @@
+import { usePathname } from 'expo-router';
+import Head from 'expo-router/head';
 import { Tabs, TabList, TabTrigger, TabSlot, type TabListProps, type TabTriggerSlotProps } from 'expo-router/ui';
 import { Pressable, Text, View, StyleSheet } from 'react-native';
 import Svg, { Path } from 'react-native-svg';
 
 export default function AppTabs() {
-  return <Tabs style={{ flex: 1, minHeight: 0, backgroundColor: '#EEF4F6' }}>
+  const path = usePathname();
+  const label = path === '/analysis' ? 'Analysis' : path === '/historical' ? 'Historical results' : 'Forecast';
+  return <>
+    <Head>
+      <title>{label + ' | FishGuard AI'}</title>
+      <meta name="theme-color" content="#0D2C3F" />
+      <meta name="description" content="Explore three-day chlorophyll forecasts and historical ocean conditions along Sri Lanka's western and southern coasts." />
+    </Head>
+    <Tabs style={{ flex: 1, minHeight: 0, backgroundColor: '#EEF4F6' }}>
     <TabList asChild>
       <Header>
         <TabTrigger name="home" href="/" asChild><TabButton>Forecast</TabButton></TabTrigger>
@@ -12,7 +22,8 @@ export default function AppTabs() {
       </Header>
     </TabList>
     <TabSlot style={{ flex: 1, minHeight: 0 }} />
-  </Tabs>;
+  </Tabs>
+  </>;
 }
 
 function Header({ children, ...props }: TabListProps) {

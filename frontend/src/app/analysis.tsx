@@ -193,6 +193,7 @@ export default function AnalysisScreen() {
 function LocationAnalysis({ coverage, interval, lat, lon, date, days, factor, source, relative }: {
   coverage: string; interval: string; lat: number; lon: number; date: string; days: number; factor: string; source: string; relative: boolean;
 }) {
+  const [retry, setRetry] = useState(0);
   const [hover, setHover] = useState<string>();
   const [data, setData] = useState<AnalysisResponse | null>(null);
   const [error, setError] = useState('');
@@ -204,10 +205,10 @@ function LocationAnalysis({ coverage, interval, lat, lon, date, days, factor, so
     api.get<AnalysisResponse>('/api/forecast/analysis', {
       params: { date, latitude: lat, longitude: lon, days }, signal: controller.signal,
     }).then(r => { if (!controller.signal.aborted) setData(r.data); })
-      .catch(e => { if (!controller.signal.aborted) setError(e?.response?.data?.detail || 'Could not load analysis data. Check the backend.'); })
+      .catch(() => { if (!controller.signal.aborted) setError('Could not load this analysis. Check your connection and try again.'); })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => { controller.abort(); };
-  }, [lat, lon, date, days]);
+  }, [lat, lon, date, days, retry]);
   const cutoff = Date.parse(date) - (days-1)*DAY;
   const daily = useMemo(() => data?.records.filter(r => Date.parse(r.date) >= cutoff && r.date <= date) ?? [], [data, cutoff, date]);
   const grouped = useMemo(() => interval === 'Daily' || interval === 'Seasonal' ? null :
@@ -235,7 +236,12 @@ function LocationAnalysis({ coverage, interval, lat, lon, date, days, factor, so
   const valid = daily.map(r=>r.absolute_error_mg_m3).filter((n): n is number => n != null);
   const mae = valid.length ? valid.reduce((a,b)=>a+b,0)/valid.length : null;
   if (loading) return <Panel><ActivityIndicator color="#066E71" /><Text style={styles.muted}>Loading historical analysis…</Text></Panel>;
-  if (error) return <Panel><Text style={styles.error}>{error}</Text></Panel>;
+  if (error) return <Panel><Text style={styles.error}>{error}</Text>
+    <TouchableOpacity accessibilityRole="button" style={styles.button}
+      onPress={() => { setLoading(true); setError(''); setRetry(n => n + 1); }}>
+      <Text style={styles.buttonText}>Retry analysis</Text>
+    </TouchableOpacity>
+  </Panel>;
   if (!records.length) return <Panel><Text style={styles.muted}>No records in this period.</Text></Panel>;
   if (interval === 'Seasonal') return <SeasonalComparison coverage={coverage} daily={daily} source={source} factor={factor}
     original={data?.environment_units === 'source_values'} />;

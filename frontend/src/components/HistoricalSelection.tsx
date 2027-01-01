@@ -49,8 +49,8 @@ function useSelection() {
       .then(r => {
         if (!controller.signal.aborted) setResult({ date, cells: r.data.cells });
       })
-      .catch(err => {
-        if (!controller.signal.aborted) setResult({ date, cells: [], error: err?.response?.data?.detail || 'Could not load coastal data. Check FastAPI.' });
+      .catch(() => {
+        if (!controller.signal.aborted) setResult({ date, cells: [], error: 'Could not load coastal data. Check your connection and try again.' });
       });
     return () => controller.abort();
   }, [active, date, current]);
@@ -84,7 +84,7 @@ function useSelection() {
   }, [date, category, resetMap, resetAnalysis]);
 
   return { date, loadDate, availableDates, cells, points, filters, analysisFilters, selected, select,
-    dateError, reloadDates: () => { setDateError(''); setRetry(n => n + 1); },
+    retryMap: () => setResult(undefined), dateError, reloadDates: () => { setDateError(''); setRetry(n => n + 1); },
     loading: !current && (!!date || !dateError), apiError: date ? current?.error : dateError };
 }
 
@@ -121,12 +121,15 @@ function Btn({ title, onPress, active = false, disabled = false }: {
 }
 
 export function HistoricalDateControls() {
-  const { date, dateError, reloadDates } = useHistoricalSelection();
+  const { date, dateError, reloadDates, apiError, retryMap } = useHistoricalSelection();
   if (!date) return <View style={styles.panel}>
     <Text style={styles.muted}>{dateError || 'Loading latest historical date…'}</Text>
     {!!dateError && <Btn title="Retry" onPress={reloadDates} />}
   </View>;
-  return <DateControls key={date} />;
+  return <>
+    <DateControls key={date} />
+    {!!apiError && <Btn title="Retry coastal data" onPress={retryMap} />}
+  </>;
 }
 
 function DateControls() {

@@ -22,32 +22,33 @@ window.addEventListener('message', event => {
     if (latestFrame === event.data) return draw(event.data);
   }).catch(() => send({type:'chl-fallback'}));
 });
-async function draw({records, visibleIds, selected, low, high}) {
+async function draw({records, visibleIds, selected, low, high, bottom, top, field, markers, continuous, intervals}) {
     const data = await grid;
     const lookup = new Map(records.map(p => [p.location_id, p]));
     const points = data.locations.map(([id, x, y]) => {
       const p = lookup.get(id);
-      if (!p || Math.abs(p.longitude - x) > 1e-6 || Math.abs(p.latitude - y) > 1e-6 || !Number.isFinite(p.predicted_chl) || p.target_date !== records[0].target_date) throw Error('Forecast does not match the approved marine grid');
+      if (!p || Math.abs(p.longitude - x) > 1e-6 || Math.abs(p.latitude - y) > 1e-6 || (!markers && !Number.isFinite(p.z)) || p.target_date !== records[0].target_date) throw Error('Forecast does not match the approved marine grid');
       return p;
     });
     if (records.length !== points.length) throw Error('Unexpected forecast size');
 
     const L = data.locations;
     const x = L.map(a => a[1]), y = L.map(a => a[2]);
-    const z = points.map(p => p.predicted_chl);
+    const z = points.map(p => p.z);
     const lo = low, hi = Math.max(high, lo + 1e-6);
-    const zlo = Math.max(0, lo - (hi - lo) * .05), zhi = hi * 1.05;
+    const zlo = Math.max(0, bottom - (hi - lo) * .05), zhi = Math.max(top, hi) * 1.05;
     const visible = new Set(visibleIds);
     const filtered = visible.size !== points.length;
     const traces = [];
-    const m = data.mesh, v = z, flat = Array(m.x.length * m.y.length).fill(null);
+    if (!markers) {
+      const m = data.mesh, v = z, flat = Array(m.x.length * m.y.length).fill(null);
       for (let j = 0; j < m.indices.length; j++) {
         flat[m.indices[j]] = m.vertices[j].reduce((a, k, t) => a + v[k] * m.weights[j][t], 0);
       }
       const zz = m.y.map((_, j) => flat.slice(j * m.x.length, (j + 1) * m.x.length));
       traces.push({
         type: 'surface',
-        name: 'Interpolated prediction',
+        name: 'Interpolated '+field,
         x: m.x,
         y: m.y,
         z: zz,
@@ -76,17 +77,31 @@ async function draw({records, visibleIds, selected, low, high}) {
         hovertemplate: filtered ? null : 'Interpolated CHL %{z:.4f} mg/m³<br>Visualization only<extra></extra>'
       });
 
-    for (const [category, color] of Object.entries(colors)) {
-      const indices = points.flatMap((p,i) => visible.has(p.location_id) && p.productivity_category === category ? [i] : []);
+    }
+
+    const groups = continuous ? [[field, null]] : Object.entries(colors);
+    for (const [category, color] of groups) {
+      const indices = points.flatMap((p,i) =>
+        visible.has(p.location_id) && Number.isFinite(z[i]) && (continuous || p.category === category) ? [i] : []);
       if (!indices.length) continue;
       const pick = values => indices.map(i => values[i]);
-      traces.push({
+      const trace = {
         type:'scatter3d', mode:'markers', name:category+' · '+indices.length,
         x:pick(x), y:pick(y), z:pick(z),
         customdata:indices.map(i=>L[i][0]),
         marker:{size:indices.map(i=>L[i][0]===selected?10:6), color, opacity:.95},
-        hovertemplate:'%{customdata} · '+category+'<br>CHL %{z:.4f} mg/m³<extra></extra>'
-      });
+        text:indices.map(i=>points[i].category+(intervals ?
+          '<br>Interval '+points[i].lower_chl.toFixed(4)+'–'+points[i].upper_chl.toFixed(4)+' mg/m³' : '')),
+        hovertemplate:'%{customdata} · %{text}<br>'+field+' %{z:.4f} mg/m³<extra></extra>'
+      };
+      if (continuous) Object.assign(trace.marker, {color:trace.z, colorscale:oceanScale,
+        cmin:lo,cmax:hi,showscale:markers,colorbar:{title:'CHL mg/m³'}});
+      if (intervals) trace.error_z = {
+        type:'data',symmetric:false,visible:true,color:'#c0d6e6',thickness:1,
+        array:indices.map(i=>points[i].upper_chl-z[i]),
+        arrayminus:indices.map(i=>z[i]-points[i].lower_chl)
+      };
+      traces.push(trace);
     }
     const xr = [Math.min(...x), Math.max(...x)],
       yr = [Math.min(...y), Math.max(...y)],
@@ -126,7 +141,7 @@ async function draw({records, visibleIds, selected, low, high}) {
       },
       range,
       autorange: false,
-      uirevision: lo + ':' + hi,
+      uirevision: zlo + ':' + zhi,
       tickformat: format,
       tickfont: {
         size: 13,
